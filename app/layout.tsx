@@ -1,8 +1,12 @@
 import type { Metadata } from "next";
 import { cookies } from "next/headers";
 import { Geist_Mono, IBM_Plex_Sans, Source_Serif_4 } from "next/font/google";
-import { NavLinks } from "./_components/NavLinks";
+import { NavLinks, type NavGroup } from "./_components/NavLinks";
+import { getIaAttentionSummary } from "@/lib/dashboard/data";
+import { namesHidden } from "@/lib/db/queries";
+import { previewOn } from "@/lib/db/preview";
 import { SidebarToggle } from "./_components/SidebarToggle";
+import { RunningBar } from "./_components/RunningBar";
 import "./globals.css";
 
 const plexSans = IBM_Plex_Sans({
@@ -25,19 +29,43 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "MYP Feedback Assistant",
-  description: "Evidence-anchored grading and feedback for MYP mathematics assessments.",
+  title: "Feedback Assistant",
+  description: "Evidence-anchored marking and feedback for scanned student work.",
 };
 
-const NAV_ITEMS = [
-  { href: "/", label: "Dashboard" },
-  { href: "/classes", label: "Classes" },
-  { href: "/students", label: "Students" },
-  { href: "/students/conferences", label: "Conferences" },
-  { href: "/assessments", label: "Assessments" },
-  { href: "/ia", label: "IA" },
-  { href: "/settings", label: "Settings" },
-];
+/**
+ * The sidebar, in the order the work happens: the marking itself, then what it
+ * tells you about the students, then the settings. The IA entry is only for
+ * teachers with a DP class, so it only appears once there is one.
+ */
+function navGroups(hasDpClass: boolean): NavGroup[] {
+  return [
+    { label: null, items: [{ href: "/", label: "Home" }] },
+    {
+      label: "Marking",
+      items: [
+        { href: "/classes", label: "Classes" },
+        { href: "/assessments", label: "Assessments" },
+        ...(hasDpClass ? [{ href: "/ia", label: "IA" }] : []),
+      ],
+    },
+    {
+      label: "What you learn",
+      items: [
+        { href: "/students", label: "Students" },
+        { href: "/targets", label: "Targets to teach next" },
+        { href: "/students/conferences", label: "Conferences" },
+      ],
+    },
+    {
+      label: null,
+      items: [
+        { href: "/guide", label: "Guide" },
+        { href: "/settings", label: "Settings" },
+      ],
+    },
+  ];
+}
 
 export default async function RootLayout({
   children,
@@ -70,13 +98,30 @@ export default async function RootLayout({
             </span>
             <SidebarToggle initialCollapsed={collapsed} />
           </div>
+          {previewOn() && (
+            <a
+              href="/settings#preview"
+              className="mx-3 mb-2 block rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-medium text-amber-900 group-data-[nav=collapsed]/app:hidden"
+            >
+              Preview · a new teacher&rsquo;s empty copy. Your data is safe — go back in Settings.
+            </a>
+          )}
+          {namesHidden() && (
+            <a
+              href="/settings#names"
+              className="mx-3 mb-4 block rounded-md border border-blue-300 bg-blue-50 px-3 py-2 text-xs font-medium text-blue-900 group-data-[nav=collapsed]/app:hidden"
+            >
+              Names hidden · codes shown
+            </a>
+          )}
           <nav className="flex-1 px-3 pb-6 group-data-[nav=collapsed]/app:hidden">
-            <NavLinks items={NAV_ITEMS} />
+            <NavLinks groups={navGroups(getIaAttentionSummary().hasDpClass)} />
           </nav>
         </aside>
         <main className="flex-1 min-h-screen overflow-y-auto print:overflow-visible">
           {/* Wider with the sidebar folded away: that is what folding it is for. */}
           <div className="mx-auto max-w-5xl px-8 py-8 group-data-[nav=collapsed]/app:max-w-7xl print:max-w-none print:px-0 print:py-0">
+            <RunningBar />
             {children}
           </div>
         </main>

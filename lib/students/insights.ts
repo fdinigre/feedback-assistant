@@ -7,6 +7,7 @@ import { getReport, getStudent, listGradings, listQuestions } from "@/lib/db/que
 import { getForbiddenNames, scrubOutput } from "@/lib/pipeline/guards";
 import { listGradedSubmissions } from "@/lib/students/shared";
 import { sumQuestionMarks, pickFinal } from "@/lib/submissions/dp-calc";
+import { effectivePointsLoose } from "@/lib/assessment/ai-default";
 
 // Cached on the filesystem, NOT in the DB — the schema is owned by another
 // agent, and this is disposable, regeneratable derived content anyway.
@@ -71,10 +72,7 @@ export async function generateInsights(studentId: number): Promise<StudentInsigh
             return `- Q${num} (${pts} pts): ${ev}`;
           }
           const pts =
-            (c.finalPoints as number | null) ??
-            (c.conservativePoints as number | undefined) ??
-            (c.proposedPoints as number | undefined) ??
-            0;
+            effectivePointsLoose(c);
           return `- Q${num} (${pts} pts, followThrough=${c.followThrough}): ${c.evidence}`;
         })
         .join("\n");

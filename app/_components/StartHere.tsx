@@ -1,7 +1,8 @@
 import Link from "next/link";
+import { LoadDemoButton } from "./DemoControls";
 
 /**
- * The first three things to do in an empty copy, in order, each ticking off as
+ * The first things to do in an empty copy, in order, each ticking off as
  * it is done. Shown until the first assessment exists, which is the point a new
  * teacher has found their way around and the rest of the dashboard has
  * something to say.
@@ -9,6 +10,7 @@ import Link from "next/link";
 export function StartHere({
   classCount,
   firstEmptyClassId,
+  guideNeededClassId,
   studentCount,
   assessmentCount,
   hasVoiceExamples,
@@ -16,6 +18,8 @@ export function StartHere({
   classCount: number;
   /** A class with no students yet, to send the roster step straight to it. */
   firstEmptyClassId: number | null;
+  /** A class still waiting for its subject guide, to send that step straight to it. */
+  guideNeededClassId: number | null;
   studentCount: number;
   assessmentCount: number;
   hasVoiceExamples: boolean;
@@ -24,9 +28,17 @@ export function StartHere({
     {
       done: classCount > 0,
       title: "Create a class",
-      detail: "Its name, MYP or DP, and the course and grade.",
+      detail: "Its name, MYP or DP, its subject, and the grade.",
       href: "/classes",
       action: "Go to Classes",
+    },
+    {
+      done: classCount > 0 && guideNeededClassId === null,
+      title: "Upload the subject guide",
+      detail:
+        "The IB guide for the subject, once. The app reads the criteria and level descriptors from it, and you check them.",
+      href: guideNeededClassId !== null ? `/classes/${guideNeededClassId}#subject-guide` : "/classes",
+      action: "Upload the guide",
     },
     {
       done: studentCount > 0,
@@ -39,7 +51,7 @@ export function StartHere({
     {
       done: assessmentCount > 0,
       title: "Set up your first assessment",
-      detail: "The questions and their points, then the scanned papers.",
+      detail: "What it assesses and how it is marked, then the students' scanned work.",
       href: "/assessments/new",
       action: "New assessment",
     },
@@ -96,6 +108,14 @@ export function StartHere({
           so the reports are written in your voice.
         </p>
       )}
+      <p className="mt-5 border-t border-slate-100 pt-4 text-sm text-slate-600">
+        New here?{" "}
+        <Link href="/guide" className="font-medium text-slate-900 underline underline-offset-2">
+          Read how it works
+        </Link>{" "}
+        from scanned papers to checked feedback.
+      </p>
+      {classCount === 0 && <LoadDemoButton />}
     </section>
   );
 }

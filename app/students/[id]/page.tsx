@@ -1,12 +1,14 @@
+import { criterionNames } from "@/lib/profiles/subjects";
 import Link from "next/link";
 import {
   getClass,
-  getStudent,
   hasSkillTags,
   listClasses,
   listExternalData,
+  getStudentShown,
+  namesHidden,
 } from "@/lib/db/queries";
-import { computeMastery } from "@/lib/students/mastery";
+import { computeMasteryByUnit } from "@/lib/students/mastery";
 import {
   computeAreasForImprovement,
   computeCommonMistakes,
@@ -22,7 +24,7 @@ import { computeNextSteps } from "@/lib/students/nextSteps";
 import { computeStudentNav } from "@/lib/students/nav";
 import { computeAtlHistory } from "@/lib/atl/history";
 import { getCachedInsights } from "@/lib/students/insights";
-import { getCachedSkillTargets } from "@/lib/students/skillTargets";
+import { computeTargetTrends } from "@/lib/targets/trends";
 import { Breadcrumb } from "@/app/_components/Breadcrumb";
 import { BandTrack, bandLabelOf } from "@/app/students/_components/LevelChart";
 import { CommonMistakesGrid } from "@/app/students/_components/CommonMistakes";
@@ -35,12 +37,6 @@ import { EditProfile } from "./_components/EditProfile";
 
 export const dynamic = "force-dynamic";
 
-const CRITERION_NAMES: Record<string, string> = {
-  A: "Knowing and understanding",
-  B: "Investigating patterns",
-  C: "Communicating",
-  D: "Applying mathematics in real-life contexts",
-};
 
 function Section({
   title,
@@ -77,7 +73,7 @@ export default async function StudentProfilePage({
 }) {
   const { id } = await params;
   const studentId = Number(id);
-  const student = getStudent(studentId);
+  const student = getStudentShown(studentId);
 
   if (!student) {
     return (
@@ -95,9 +91,11 @@ export default async function StudentProfilePage({
   }
 
   const cls = getClass(student.class_id);
+  // The titles of the criteria follow the class's subject (mathematics when none is set).
+  const CRITERION_NAMES: Record<string, string> = criterionNames(cls?.subject);
   const nav = cls ? computeStudentNav(cls.id, studentId) : null;
   const { criteria, otherGrades, priorPeriod } = computeCriterionHistory(studentId);
-  const mastery = computeMastery(studentId);
+  const masteryByUnit = computeMasteryByUnit(studentId);
   const areaBullets = computeAreasForImprovement(studentId, student);
   const recurrences = computeRecurrences(studentId);
   const unattempted = computeUnattempted(studentId);
@@ -116,7 +114,7 @@ export default async function StudentProfilePage({
   const atl = computeAtlHistory(studentId);
   const nextSteps = computeNextSteps(studentId, student);
   const cachedInsights = getCachedInsights(studentId);
-  const skillTargets = getCachedSkillTargets(studentId);
+  const studentTargets = computeTargetTrends({ studentId, shown: true }).rows;
 
   // A DP course runs over two years, and its grades are 1-7 per task rather than
   // a level per criterion: the semesters of Grade 11 as the school reported them,
@@ -170,8 +168,31 @@ export default async function StudentProfilePage({
               {cls?.name ?? "No class"} · {student.pseudonym}
             </p>
             <h1 className="mt-1 text-4xl font-semibold">{student.name}</h1>
+            {(() => {
+              const sources = new Set(listExternalData(studentId).map((e) => e.source));
+              return !sources.has("MAP") && !sources.has("CAT4") ? (
+                <p className="mt-2 text-xs text-amber-800">
+                  No MAP or CAT4 data on file, so reports skip the Data Correlation part.
+                  {cls && (
+                    <>
+                      {" "}
+                      <Link href={`/classes/${cls.id}#import`} className="underline underline-offset-2">
+                        Import it on the class page
+                      </Link>
+                      .
+                    </>
+                  )}
+                </p>
+              ) : null;
+            })()}
           </div>
           <div className="flex shrink-0 flex-wrap items-center gap-2">
+            <Link
+              href={`/targets?student=${studentId}`}
+              className="rounded-md border border-slate-300 px-3 py-1.5 text-sm font-semibold text-slate-800 hover:bg-slate-50"
+            >
+              Focus targets
+            </Link>
             <Link
               href={`/students/${studentId}/conference`}
               className="rounded-md bg-slate-900 px-3 py-1.5 text-sm font-semibold text-white hover:bg-slate-700"
@@ -303,15 +324,14 @@ export default async function StudentProfilePage({
           unit to unit. Detail that belongs to one paper is folded away below. */}
       <Section
         title="Prior knowledge to revisit"
-        lede="The basics from earlier years that keep costing marks, such as fractions, negative numbers and simple algebra, each written as a learning target from the mistakes in the marking. One on more than one task is a habit to work on all year, not a bad day."
+        lede="The basics from earlier years that keep costing marks on more than one task, such as fractions, negative numbers and simple algebra, each as a fixed learning target. A slip on a single task is on that task&rsquo;s page instead."
       >
         <CoreSkillsPanel
           skills={coreSkills}
           scanned={skillsScanned}
           graded={graded.length}
           unsorted={unsortedTasks}
-          studentId={studentId}
-          targets={skillTargets}
+          targets={studentTargets}
         />
       </Section>
 
@@ -376,7 +396,7 @@ export default async function StudentProfilePage({
             bullets={areaBullets}
             recurrences={recurrences}
             unattempted={unattempted}
-            mastery={mastery}
+            masteryByUnit={masteryByUnit}
             studentId={studentId}
             studentName={student.name}
             pseudonym={student.pseudonym}
@@ -437,6 +457,13 @@ export default async function StudentProfilePage({
           <span className="font-display">Edit profile and imported data</span>
         </summary>
         <div className="mt-4">
+          {namesHidden() ? (
+            // The editor holds the student's real name, and saving it while the
+            // code stands in for the name would overwrite one with the other.
+            <p className="text-sm text-slate-600">
+              Names are hidden, so the profile cannot be edited here. Switch names back on in Settings first.
+            </p>
+          ) : (
           <EditProfile
             student={student}
             classes={listClasses()}
@@ -446,6 +473,7 @@ export default async function StudentProfilePage({
               data: e.data,
             }))}
           />
+          )}
         </div>
       </details>
     </div>

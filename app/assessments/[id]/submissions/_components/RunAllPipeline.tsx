@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import type { Programme } from "@/lib/types";
 
@@ -26,28 +26,70 @@ const PHASE_CLASS: Record<Phase, string> = {
   skipped: "bg-slate-100 text-slate-400",
 };
 
-async function post(url: string, submissionId: number): Promise<Response> {
-  return fetch(url, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ submissionId }),
-  });
-}
+/** A class stage as the server keeps it (lib/runs/class-run.ts). */
+type ServerRun = {
+  stage: Stage;
+  items: { submissionId: number; phase: Phase; detail: string }[];
+  startedAt: string;
+  finishedAt?: string;
+  stopRequested: boolean;
+};
 
 export function RunAllPipeline({
+  assessmentId,
   items,
   programme,
+  project = false,
+  coreSkills = true,
 }: {
+  assessmentId: number;
   items: BatchItem[];
   programme: Programme;
+  /** A project: the files are read rather than transcribed, and there are no mistakes to sort. */
+  project?: boolean;
+  /** Mathematics: mistakes are also sorted by the core skill they went wrong in. */
+  coreSkills?: boolean;
 }) {
   const router = useRouter();
-  const gradeUrl = programme === "DP" ? "/api/pipeline/grade-dp" : "/api/pipeline/grade";
-  const [activeStage, setActiveStage] = useState<Stage | null>(null);
-  const [phases, setPhases] = useState<Record<number, Phase>>({});
-  const [detail, setDetail] = useState<Record<number, string>>({});
-  const stopRef = useRef(false);
+  // The stage runs in the app's server, not in this tab: the page follows it, and
+  // picks it up again when it is opened while one is going.
+  const [run, setRun] = useState<ServerRun | null>(null);
+  const [startError, setStartError] = useState<string | null>(null);
+  const [poll, setPoll] = useState(0);
+  const followed = useRef(false);
   const [selected, setSelected] = useState<Set<number>>(new Set());
+  void programme;
+
+  useEffect(() => {
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    async function tick() {
+      const json = (await fetch(`/api/runs?assessmentId=${assessmentId}`, { cache: "no-store" })
+        .then((r) => r.json())
+        .catch(() => null)) as { run?: ServerRun | null } | null;
+      if (cancelled) return;
+      const current = json?.run ?? null;
+      if (current && !current.finishedAt) {
+        followed.current = true;
+        setRun(current);
+        timer = setTimeout(tick, 2000);
+      } else if (followed.current) {
+        // It finished while this page was open: show how it went, and the new statuses.
+        followed.current = false;
+        setRun(current);
+        router.refresh();
+      }
+    }
+    void tick();
+    return () => {
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+    };
+  }, [assessmentId, poll, router]);
+
+  const activeStage: Stage | null = run && !run.finishedAt ? run.stage : null;
+  const phases: Record<number, Phase> = Object.fromEntries((run?.items ?? []).map((i) => [i.submissionId, i.phase]));
+  const detail: Record<number, string> = Object.fromEntries((run?.items ?? []).map((i) => [i.submissionId, i.detail]));
 
   if (items.length === 0) return null;
 
@@ -58,9 +100,10 @@ export function RunAllPipeline({
     (i) => (i.status === "graded" || i.status === "reviewed") && !i.hasReport
   );
   // Reads the marking already written, so it only needs the paper to be graded.
-  const toTag = items.filter(
-    (i) => (i.status === "graded" || i.status === "reviewed") && !i.hasErrorTags
-  );
+  // A project has no marked questions, so no mistakes to sort.
+  const toTag = project
+    ? []
+    : items.filter((i) => (i.status === "graded" || i.status === "reviewed") && !i.hasErrorTags);
   // Anything already transcribed can be run again — including work already graded or
   // already reported, which the staged buttons deliberately skip. That is the case this
   // picker exists for: the markscheme, the rubric, its descriptors or the way reports
@@ -81,64 +124,26 @@ export function RunAllPipeline({
     });
   }
 
-  function setPhase(id: number, phase: Phase, msg?: string) {
-    setPhases((p) => ({ ...p, [id]: phase }));
-    setDetail((d) => ({ ...d, [id]: msg ?? "" }));
-  }
-
-  // Run up to this many students at once. Each `claude` call is its own process, so
-  // concurrency multiplies throughput; kept modest to stay within subscription limits.
-  const CONCURRENCY = 3;
-
-  async function processItem(stage: Stage, item: BatchItem) {
-    const id = item.submissionId;
-    setPhase(id, "working");
-    try {
-      if (stage === "transcribe") {
-        const r = await post("/api/pipeline/transcribe", id);
-        setPhase(id, r.ok ? "done" : "error", r.ok ? "" : `Failed (${r.status}).`);
-      } else if (stage === "grade") {
-        const r = await post(gradeUrl, id);
-        if (r.status === 409) {
-          setPhase(id, "flags", "Illegible spots — resolve on the Review page, then grade again.");
-        } else {
-          setPhase(id, r.ok ? "done" : "error", r.ok ? "" : `Failed (${r.status}).`);
-        }
-      } else if (stage === "errorTags") {
-        const r = await post("/api/pipeline/error-tags", id);
-        setPhase(id, r.ok ? "done" : "error", r.ok ? "" : `Failed (${r.status}).`);
-      } else {
-        const r = await post("/api/pipeline/report", id);
-        setPhase(id, r.ok ? "done" : "error", r.ok ? "" : `Failed (${r.status}).`);
-      }
-    } catch (err) {
-      setPhase(id, "error", (err as Error).message);
-    }
-  }
-
   async function runStage(stage: Stage, eligible: BatchItem[]) {
-    stopRef.current = false;
-    setActiveStage(stage);
-    // Mark eligible as queued, everything else as skipped for this stage.
-    const init: Record<number, Phase> = {};
-    for (const i of items) init[i.submissionId] = eligible.includes(i) ? "queued" : "skipped";
-    setPhases(init);
-    setDetail({});
+    setStartError(null);
+    const res = await fetch("/api/runs", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "start", assessmentId, stage, submissionIds: eligible.map((i) => i.submissionId) }),
+    }).catch(() => null);
+    const json = (await res?.json().catch(() => null)) as { run?: ServerRun; error?: string } | null;
+    if (!res || !res.ok) setStartError(json?.error ?? "Could not start the stage. Try again.");
+    if (json?.run) setRun(json.run);
+    setPoll((n) => n + 1);
+  }
 
-    // Concurrency pool: workers pull from a shared cursor until the queue drains.
-    let cursor = 0;
-    async function worker() {
-      while (!stopRef.current) {
-        const item = eligible[cursor++];
-        if (!item) return;
-        await processItem(stage, item);
-      }
-    }
-    const workerCount = Math.min(CONCURRENCY, eligible.length);
-    await Promise.all(Array.from({ length: workerCount }, () => worker()));
-
-    setActiveStage(null);
-    router.refresh();
+  async function stopStage() {
+    await fetch("/api/runs", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "stop", assessmentId }),
+    }).catch(() => null);
+    setPoll((n) => n + 1);
   }
 
   const busy = activeStage !== null;
@@ -159,7 +164,8 @@ export function RunAllPipeline({
     doneLabel: string,
     waitingFor: string | null,
     eligible: BatchItem[],
-    note: string
+    note: string,
+    hidden = false
   ) => {
     const live = eligible.length > 0;
     const label =
@@ -171,7 +177,7 @@ export function RunAllPipeline({
             ? `${verb} — waiting on ${waitingFor}`
             : doneLabel;
     return (
-      <li className="flex flex-wrap items-center gap-4">
+      <li className={hidden ? "hidden" : "flex flex-wrap items-center gap-4"}>
         <span
           className={
             live
@@ -197,28 +203,33 @@ export function RunAllPipeline({
     <div className="mt-5 rounded-lg border border-slate-200 bg-white p-7">
       <h2 className="text-xl font-semibold">Run the class in stages</h2>
       <p className="mt-1 max-w-[64ch] text-[15px] text-slate-700">
-        One stage for everyone, then check your work, then the next. A few students run at once, so
-        leave this tab open while a stage is going. Students already through a stage are skipped.
+        One stage for everyone, then check your work, then the next. A few students run at once. A stage
+        keeps going if you leave this page, and shows here again when you come back. Students already
+        through a stage are skipped.
       </p>
 
       <ol className="mt-6 space-y-3.5">
         {stageRow(
           "transcribe",
           1,
-          "Transcribe",
-          "Transcribe · all done",
+          project ? "Read the files of" : "Transcribe",
+          project ? "Files · all read" : "Transcribe · all done",
           null,
           toTranscribe,
-          "Then open a student's Review page to fix anything it could not read."
+          project
+            ? "Reads each file as typed and describes its charts; nothing is retyped. Then open a student's Review page to see what was read."
+            : "Then open a student's Review page to fix anything it could not read."
         )}
         {stageRow(
           "grade",
           2,
           "Grade",
           "Grade · all done",
-          toTranscribe.length > 0 ? "transcription" : null,
+          toTranscribe.length > 0 ? (project ? "reading" : "transcription") : null,
           toGrade,
-          "Then review the marks on each paper. Levels stay provisional until you do."
+          project
+            ? "One judgement per criterion against its descriptors, plus the formula check on each spreadsheet. Levels stay provisional until you review them."
+            : "Then review the marks on each paper. Levels stay provisional until you do."
         )}
         {stageRow(
           "report",
@@ -236,7 +247,10 @@ export function RunAllPipeline({
           "Mistakes · all sorted",
           toGrade.length > 0 ? "grading" : null,
           toTag,
-          "Reads the marking you already have and sorts what went wrong, and in which core skill, onto each student's page. Nothing is re-marked."
+          coreSkills
+            ? "Reads the marking you already have and sorts what went wrong, and in which core skill, onto each student's page. Nothing is re-marked."
+            : "Reads the marking you already have and sorts what went wrong, by your kinds of mistake, onto each student's page. Nothing is re-marked.",
+          project
         )}
       </ol>
 
@@ -315,12 +329,15 @@ export function RunAllPipeline({
         </details>
       )}
 
+      {startError && <p className="mt-3 text-sm text-rose-700">{startError}</p>}
+
       {busy && (
         <button
-          onClick={() => (stopRef.current = true)}
+          onClick={stopStage}
+          disabled={run?.stopRequested}
           className="mt-3 rounded-md border border-slate-300 px-3 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-100"
         >
-          Stop after current student
+          {run?.stopRequested ? "Stopping after the current students…" : "Stop after current student"}
         </button>
       )}
 
@@ -356,7 +373,7 @@ export function RunAllPipeline({
                     >
                       {phase === "working"
                         ? activeStage === "transcribe"
-                          ? "Transcribing…"
+                          ? project ? "Reading…" : "Transcribing…"
                           : activeStage === "grade"
                             ? "Grading…"
                             : activeStage === "errorTags"

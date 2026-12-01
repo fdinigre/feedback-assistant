@@ -1,6 +1,8 @@
 import "server-only";
 
 import { generateDraftFeedback, generateMathCheckOnly } from "@/lib/ia/feedback";
+import { runDraftPipeline } from "@/lib/ia/draft-pipeline";
+import { generateStudentFeedback } from "@/lib/ia/student-feedback";
 import { createRun, isRunning, processRun, type ClassJob, type ClassRun, type JobFn } from "@/lib/ia/class-run-core";
 import type { IaDraftFeedback } from "@/lib/types";
 
@@ -20,6 +22,13 @@ const JOBS: Record<ClassJob, JobFn> = {
   },
   math: async (explorationId) => {
     await generateMathCheckOnly(explorationId);
+  },
+  all: async (explorationId) => {
+    const { notes } = await runDraftPipeline(explorationId);
+    return notes.length ? { note: notes.join(" ") } : undefined;
+  },
+  student: async (explorationId) => {
+    await generateStudentFeedback(explorationId);
   },
 };
 

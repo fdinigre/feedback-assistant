@@ -400,7 +400,9 @@ export function MarksImport({
         <div className="mt-4">
           <p className="mb-2 text-sm text-slate-700">
             {waiting.length > 0
-              ? `${waiting.length} difference${waiting.length === 1 ? "" : "s"} still to check. Click a student to see it on their paper — the question is highlighted there, with the AI's justification — or accept them here.`
+              ? waiting.every((d) => d.current === null)
+                ? `${waiting.length} of your marks ${waiting.length === 1 ? "is on a question" : "are on questions"} the app has not marked. Tick ${waiting.length === 1 ? "it" : "them"} and choose \u201cUse my mark\u201d to make ${waiting.length === 1 ? "it the mark" : "them the marks"}.`
+                : `${waiting.length} difference${waiting.length === 1 ? "" : "s"} still to check. Click a student to see it on their paper — the question is highlighted there, with the AI's justification — or accept them here.`
               : "Every difference has been settled. The comparison stays here until you delete the sheet."}
           </p>
 
@@ -421,7 +423,9 @@ export function MarksImport({
                   const key = keyOf(d);
                   // Compare against what the app had at upload, so a row still
                   // reads as a comparison after the teacher's mark is taken.
-                  const appMark = d.appAtUpload ?? d.current;
+                  // Once her mark is taken, `current` is her own mark: with no app mark on
+                  // record from before, the app column stays empty rather than echo hers.
+                  const appMark = d.appAtUpload ?? (d.status === "mine" ? null : d.current);
                   const higher = appMark !== null && d.sheet > appMark;
                   const lower = appMark !== null && d.sheet < appMark;
                   const status = STATUS_LABEL[d.status];
@@ -456,7 +460,7 @@ export function MarksImport({
                         <span className="text-slate-400">/{d.maxPoints}</span>
                       </td>
                       <td className="px-3 py-1.5 text-slate-500">
-                        {appMark ?? <span title="The app has not marked this question">—</span>}
+                        {appMark ?? <span title="The app had not marked this question">—</span>}
                         {d.status === "edited" && (
                           <span className="ml-1 text-xs text-slate-400">(now {d.current})</span>
                         )}

@@ -10,6 +10,7 @@ import type { AssessmentRow, CombinedDifference, DpGradingQuestion, QuestionRow,
 import { questionsForStudent } from "@/lib/assessment/course";
 import { pickFinal, sumQuestionMarks, sumSubpartMarks } from "@/lib/submissions/dp-calc";
 import { canonicalPart, dpLabelTarget, labelToQuestionNumber, type ParsedMarksSheet } from "./parse";
+import { effectivePoints } from "@/lib/assessment/ai-default";
 
 /**
  * Compares a marks spreadsheet against the marks already in the app and
@@ -90,9 +91,6 @@ function sitsQuestion(question: Pick<QuestionRow, "variant">, student: Pick<Stud
   return questionsForStudent([question], student).length === 1;
 }
 
-function effectivePoints(content: { finalPoints: number | null; conservativePoints: number }): number {
-  return content.finalPoints ?? content.conservativePoints;
-}
 
 /** What one sheet column marks: a question, or one part of it. */
 type Target = { question: QuestionRow; part: string; maxPoints: number };

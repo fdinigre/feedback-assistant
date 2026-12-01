@@ -1,17 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { notFound } from "next/navigation";
-import {
-  findOrCreateIaExploration,
-  getClass,
-  getStudent,
-  listIaDeadlines,
-  listIaDocuments,
-  listIaOutputs,
-  listIaProgress,
-  listStudents,
-  getIaItemMeanings,
-} from "@/lib/db/queries";
+import { findOrCreateIaExploration, getClass, listIaDeadlines, listIaDocuments, listIaOutputs, listIaProgress, getIaItemMeanings, getStudentShown, listStudentsShown } from "@/lib/db/queries";
 import Link from "next/link";
 import { Breadcrumb } from "@/app/_components/Breadcrumb";
 import { dpCourseYear } from "@/lib/assessment/course";
@@ -19,10 +9,11 @@ import { TopicForm } from "./_components/TopicForm";
 import { MilestoneList } from "./_components/MilestoneList";
 import { UploadAndOutputsClient } from "./_components/UploadAndOutputsClient";
 import { parseRubricItems } from "@/lib/ia/rubric-items";
+import { iaSchemeForStudent, type IaSchemeInfo } from "@/lib/ia/scheme";
 import { locateTargets, type LocatedTarget } from "@/lib/ia/draft-view";
 import { feedbackTargets } from "@/lib/ia/feedback-targets";
 import { injectNameDraftFeedback } from "@/lib/ia/render";
-import type { IaDraftFeedback } from "@/lib/types";
+import type { IaCalibrationReview, IaDraftFeedback } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
 
@@ -33,7 +24,7 @@ export default async function ExplorationPage({
 }) {
   const { studentId: studentIdRaw } = await params;
   const studentId = Number(studentIdRaw);
-  const student = Number.isFinite(studentId) ? getStudent(studentId) : undefined;
+  const student = Number.isFinite(studentId) ? getStudentShown(studentId) : undefined;
   if (!student) notFound();
 
   const cls = getClass(student.class_id);
@@ -44,16 +35,15 @@ export default async function ExplorationPage({
   const outputs = listIaOutputs(exploration.id);
   const deadlines = cls ? listIaDeadlines(cls.id) : [];
 
-  let rubricText = "";
+  // The class's IA: the maths exploration (its annotated rubric), or another
+  // subject's criteria and rubric from its confirmed guide.
+  let scheme: IaSchemeInfo | null = null;
   try {
-    rubricText = fs.readFileSync(
-      path.join(process.cwd(), "specs", "reference", "exploration-rubric-sl-v1.4.txt"),
-      "utf-8"
-    );
+    scheme = iaSchemeForStudent(student.id);
   } catch {
     // no rubric file: the checklist simply doesn't show
   }
-  const rubric = parseRubricItems(rubricText);
+  const rubric = parseRubricItems(scheme?.rubric ?? "");
 
   // The latest draft's pages for the viewer, with every feedback quote located on
   // them (in the original PDF, on this computer). Word drafts have no viewer.
@@ -73,7 +63,7 @@ export default async function ExplorationPage({
   }
 
   // Previous / next student, in the same order as the class roster on the IA page.
-  const classmates = cls ? listStudents(cls.id) : [];
+  const classmates = cls ? listStudentsShown(cls.id) : [];
   const at = classmates.findIndex((s) => s.id === studentId);
   const prev = at > 0 ? classmates[at - 1] : null;
   const next = at >= 0 && at < classmates.length - 1 ? classmates[at + 1] : null;
@@ -83,7 +73,7 @@ export default async function ExplorationPage({
 
   return (
     <div className="space-y-8 pb-16">
-      <Breadcrumb items={[{ label: "IA Explorations", href: "/ia" }, { label: student.name }]} />
+      <Breadcrumb items={[{ label: "Internal Assessment", href: "/ia" }, { label: student.name }]} />
 
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
@@ -129,6 +119,11 @@ export default async function ExplorationPage({
         </div>
       </section>
 
+      {scheme && !scheme.ready && (
+        <p className="rounded-md border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+          {scheme.subjectLabel} {scheme.name.toLowerCase()}: {scheme.notReadyReason}
+        </p>
+      )}
       <UploadAndOutputsClient
         explorationId={exploration.id}
         studentName={student.name}
@@ -138,7 +133,19 @@ export default async function ExplorationPage({
         rubric={rubric}
         draftView={draftView}
         itemMeanings={getIaItemMeanings()}
+        teacherMarking={exploration.teacher_marking ?? ""}
+        calibrationReview={parseReview(exploration.calibration_review)}
+        {...(scheme && !scheme.mathematics ? { criteria: scheme.criteria, total: scheme.total, mathematics: false } : {})}
       />
     </div>
   );
+}
+
+function parseReview(raw: string | null): IaCalibrationReview | null {
+  if (!raw) return null;
+  try {
+    return JSON.parse(raw) as IaCalibrationReview;
+  } catch {
+    return null;
+  }
 }

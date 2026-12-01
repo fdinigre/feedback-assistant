@@ -12,6 +12,7 @@ import { sumQuestionMarks, pickFinal } from "@/lib/submissions/dp-calc";
 import { isFmTest } from "@/lib/assessment/course";
 import { testScore } from "@/lib/assessment/test-score";
 import type { DpGradingQuestion, GradingQuestion } from "@/lib/types";
+import { effectiveLevel } from "@/lib/assessment/ai-default";
 
 function csvCell(value: string | number): string {
   let str = String(value);
@@ -28,7 +29,7 @@ function csvRow(cells: (string | number)[]): string {
 
 /** MYP: conservative pass is the default (matches review, report and Excel). */
 function mypPoints(content: GradingQuestion): number {
-  return content.finalPoints ?? content.conservativePoints ?? content.proposedPoints ?? 0;
+  return content.finalPoints ?? content.proposedPoints ?? content.conservativePoints ?? 0;
 }
 
 export async function GET(
@@ -87,7 +88,7 @@ export async function GET(
     } else {
       tail.push(
         listCriterionLevels(submission.id)
-          .map((cl) => `${cl.criterion}:${cl.level_final ?? cl.level_conservative}`)
+          .map((cl) => `${cl.criterion}:${effectiveLevel(cl, assessment)}`)
           .join(", ")
       );
     }

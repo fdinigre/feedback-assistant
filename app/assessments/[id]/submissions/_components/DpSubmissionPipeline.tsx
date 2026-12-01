@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useState } from "react";
 import { useRouter } from "next/navigation";
+import { useResumePaperRun } from "@/app/_components/useResumePaperRun";
 
 type Endpoint = "transcribe" | "grade-dp" | "report";
 
@@ -27,6 +28,8 @@ const RUNNING_LABEL: Record<Endpoint, string> = {
 export function DpSubmissionPipeline({ submissionId }: { submissionId: number }) {
   const router = useRouter();
   const [running, setRunning] = useState<Endpoint | null>(null);
+  // A step still running on the server (left earlier, or from the class run) shows as running here.
+  useResumePaperRun(submissionId, running, setRunning, (s) => (s === "transcribe" || s === "report" ? s : s === "grade" ? "grade-dp" : null));
   const [error, setError] = useState<string | null>(null);
   const [unresolved, setUnresolved] = useState<string[] | null>(null);
 

@@ -18,7 +18,14 @@ export function bandLevels(band: LevelBand): [number, number] {
  * waiting for them.
  */
 export function usesLevelThresholds(
-  assessment: Pick<AssessmentRow, "criteria">
+  assessment: Pick<AssessmentRow, "criteria"> &
+    Partial<Pick<AssessmentRow, "assessment_type" | "a_by_descriptors">>
 ): boolean {
+  // A project's Criterion A is judged on descriptors like the others: there are
+  // no questions to total.
+  if (assessment.assessment_type === "project") return false;
+  // The teacher's choice in setup: this task's Criterion A is judged against its
+  // descriptors, as B, C and D are, instead of being worked out from points.
+  if (assessment.a_by_descriptors) return false;
   return assessment.criteria.includes("A");
 }

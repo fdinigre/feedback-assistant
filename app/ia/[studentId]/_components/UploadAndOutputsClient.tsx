@@ -1,31 +1,54 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useEffect, useRef, useState } from "react";
+import { createContext, useContext, useEffect, useRef, useState } from "react";
 import {
   IA_CRITERIA,
+  type IaCalibrationReview,
   type IaCriterionMark,
   type IaDocumentRow,
   type IaDraftCriterionFeedback,
   type IaDraftFeedback,
   type IaFinalMarks,
   type IaOutputRow,
+  type IaOwnHighlight,
 } from "@/lib/types";
 import { injectNameDraftFeedback, injectNameFinalMarks } from "@/lib/ia/render";
+import { CalibrationPanel } from "./CalibrationPanel";
 import type { RubricCriterion } from "@/lib/ia/rubric-items";
 import { ChecklistPanel } from "./ChecklistPanel";
 import { MathCheckPanel } from "./MathCheckPanel";
 import { DraftViewer, LocateButton, LocateContext, scrollToHighlight, scrollToNote } from "./DraftViewer";
-import { evidenceId, feedbackTargets, noteDomId } from "@/lib/ia/feedback-targets";
+import { evidenceId, feedbackTargets, noteDomId, ownId } from "@/lib/ia/feedback-targets";
 import { feedbackMathState, MATH_STATE_TEXT } from "@/lib/ia/feedback-state";
 import type { LocatedTarget } from "@/lib/ia/draft-view";
 
-const MAX_BY_CRITERION: Record<string, number> = Object.fromEntries(
-  IA_CRITERIA.map((c) => [c.key, c.max])
-);
-const NAME_BY_CRITERION: Record<string, string> = Object.fromEntries(
-  IA_CRITERIA.map((c) => [c.key, c.name])
-);
+const STAGE_LABEL: Record<string, string> = {
+  math: "Checking the mathematics…",
+  criteria: "Judging the five criteria…",
+  summary: "Writing the cover note…",
+  student: "Writing the student feedback…",
+};
+
+type IaCriterionDef = { key: string; name: string; max: number };
+
+/** The class's IA criteria and total; the maths exploration's unless the page says otherwise. */
+const IaSchemeContext = createContext<{ criteria: IaCriterionDef[]; total: number }>({
+  criteria: IA_CRITERIA.map((c) => ({ key: c.key, name: c.name, max: c.max })),
+  total: 20,
+});
+
+function schemeHelpers(scheme: { criteria: IaCriterionDef[]; total: number }) {
+  return {
+    total: scheme.total,
+    maxOf: (k: string) => scheme.criteria.find((c) => c.key === k)?.max ?? 0,
+    nameOf: (k: string) => scheme.criteria.find((c) => c.key === k)?.name ?? "",
+  };
+}
+
+function useIaScheme() {
+  return schemeHelpers(useContext(IaSchemeContext));
+}
 
 /** ia_documents / ia_outputs are ordered newest-first — the first match of a kind is the latest. */
 function latestByKind<T extends { kind: string }>(rows: T[], kind: string): T | null {
@@ -42,6 +65,18 @@ function band(level: number, max: number): { border: string; badge: string; labe
 function wordCount(text: string | null | undefined): number {
   if (!text) return 0;
   return text.trim().split(/\s+/).filter(Boolean).length;
+}
+
+/** The written feedback as one text: each criterion with its level, then the overall comment. */
+function studentFeedbackText(fb: IaDraftFeedback, criteria: IaCriterionDef[]): string {
+  const parts = fb.criteria
+    .filter((c) => c.studentFeedback?.trim())
+    .map((c) => {
+      const def = criteria.find((x) => x.key === c.criterion);
+      return `${c.criterion} · ${def?.name ?? ""} — ${c.level}/${def?.max ?? ""}\n${c.studentFeedback?.trim()}`;
+    });
+  if (fb.toddleComment?.trim()) parts.push(`Overall\n${fb.toddleComment.trim()}`);
+  return parts.join("\n\n");
 }
 
 function CopyButton({ text, label = "Copy" }: { text: string; label?: string }) {
@@ -65,10 +100,12 @@ function CopyButton({ text, label = "Copy" }: { text: string; label?: string }) 
   );
 }
 
-function LengthNote({ label, count }: { label: string; count: number }) {
+function LengthNote({ label, count, mathematics = true }: { label: string; count: number; mathematics?: boolean }) {
   if (count === 0) return null;
   let note = "";
-  if (count < 1200) note = " — on the short side; IB recommends roughly 12–20 pages.";
+  // The page counts are the maths exploration's guidance; another subject's length is shown as it is.
+  if (!mathematics) note = "";
+  else if (count < 1200) note = " — on the short side; IB recommends roughly 12–20 pages.";
   else if (count > 3600) note = " — quite long; IB recommends roughly 12–20 pages, so check for padding.";
   return (
     <p className="text-xs text-slate-500">
@@ -86,6 +123,11 @@ export function UploadAndOutputsClient({
   rubric,
   draftView,
   itemMeanings,
+  teacherMarking,
+  calibrationReview,
+  criteria = IA_CRITERIA.map((c) => ({ key: c.key, name: c.name, max: c.max })),
+  total: iaTotal = 20,
+  mathematics = true,
 }: {
   explorationId: number;
   studentName: string;
@@ -98,7 +140,16 @@ export function UploadAndOutputsClient({
   draftView: { documentId: number; pageCount: number; located: Record<string, LocatedTarget> } | null;
   /** What checklist items mean to the teacher, by id. */
   itemMeanings: Record<string, string>;
+  /** The teacher's own marking of this draft (read by the generator), and the last comparison with the tool. */
+  teacherMarking: string;
+  calibrationReview: IaCalibrationReview | null;
+  /** The class's IA criteria and total; the maths exploration's when left out. */
+  criteria?: IaCriterionDef[];
+  total?: number;
+  /** False for another subject's IA: no math check, no comparison with the maths calibration notes. */
+  mathematics?: boolean;
 }) {
+  const { maxOf, nameOf } = schemeHelpers({ criteria, total: iaTotal });
   const router = useRouter();
   const draftDoc = latestByKind(documents, "draft");
   const finalDoc = latestByKind(documents, "final");
@@ -155,6 +206,13 @@ export function UploadAndOutputsClient({
   }
 
   const [runningMath, setRunningMath] = useState(false);
+  const [writingStudent, setWritingStudent] = useState(false);
+  // The student feedback was rewritten on approved feedback: it is a draft again until approved.
+  const [reapprove, setReapprove] = useState(false);
+  const [runningAll, setRunningAll] = useState(false);
+  const [markingText, setMarkingText] = useState(teacherMarking);
+  const [runNotes, setRunNotes] = useState<string[]>([]);
+  const [reviewFromRun, setReviewFromRun] = useState<IaCalibrationReview | null | undefined>(undefined);
   const [saveError, setSaveError] = useState<string | null>(null);
   // What the server holds, as last saved or generated; anything different on screen is unsaved.
   const lastSaved = useRef<string>(
@@ -191,8 +249,83 @@ export function UploadAndOutputsClient({
     };
   }, []);
   const [activeId, setActiveId] = useState<string | null>(null);
-  const mathState = feedbackMathState(feedback, draftFeedbackRow?.created_at);
-  const viewLocated = draftView && draftDoc && draftView.documentId === draftDoc.id ? draftView.located : {};
+  const mathState = feedbackMathState(feedback, draftFeedbackRow?.created_at, mathematics);
+  const serverLocated = draftView && draftDoc && draftView.documentId === draftDoc.id ? draftView.located : {};
+  // A box the teacher drew is placed as drawn; words are found on the page by the server.
+  const viewLocated: Record<string, LocatedTarget> = {
+    ...serverLocated,
+    ...Object.fromEntries(
+      feedbackTargets(feedback)
+        .filter((t) => t.box)
+        .map((t) => [t.id, { page: t.box!.page, boxes: [t.box!.box], exact: true }])
+    ),
+  };
+  // After a highlight by words is saved, the page is drawn again so the server can place it.
+  const relocateAfterSave = useRef(false);
+
+  /** Takes a highlight off the draft, whichever kind it is. */
+  function removeHighlight(id: string) {
+    setFeedback((prev) => {
+      if (!prev) return prev;
+      let m = /^ev-(.+)-(\d+)$/.exec(id);
+      if (m) {
+        const [, key, i] = m;
+        return {
+          ...prev,
+          criteria: prev.criteria.map((c) =>
+            c.criterion === key ? { ...c, evidence: c.evidence.map((e, k) => (k === Number(i) ? { ...e, removed: true } : e)) } : c
+          ),
+        };
+      }
+      m = /^own-([^-]+)-(.+)$/.exec(id);
+      if (m) {
+        const [, key, hid] = m;
+        return {
+          ...prev,
+          criteria: prev.criteria.map((c) =>
+            c.criterion === key ? { ...c, ownHighlights: (c.ownHighlights ?? []).filter((h) => h.id !== hid) } : c
+          ),
+        };
+      }
+      m = /^ck-(.+)$/.exec(id);
+      if (m) {
+        const item = m[1];
+        return {
+          ...prev,
+          criteria: prev.criteria.map((c) => ({
+            ...c,
+            checklist: c.checklist?.map((x) => (x.id === item ? { ...x, teacherStatus: "not_evident" as const } : x)),
+          })),
+        };
+      }
+      m = /^math-(\d+)$/.exec(id);
+      if (m && prev.mathCheck) {
+        const i = Number(m[1]);
+        return {
+          ...prev,
+          mathCheck: { ...prev.mathCheck, findings: prev.mathCheck.findings.map((f, k) => (k === i ? { ...f, dismissed: true } : f)) },
+        };
+      }
+      return prev;
+    });
+    setActiveId(null);
+  }
+
+  /** Files the teacher's own highlight under its criterion. */
+  function addOwnHighlight(criterion: string, h: Omit<IaOwnHighlight, "id">) {
+    const id = `${Date.now().toString(36)}${Math.floor(Math.random() * 1000).toString(36)}`;
+    if (h.quote) relocateAfterSave.current = true;
+    setFeedback((prev) =>
+      prev
+        ? {
+            ...prev,
+            criteria: prev.criteria.map((c) =>
+              c.criterion === criterion ? { ...c, ownHighlights: [...(c.ownHighlights ?? []), { ...h, id }] } : c
+            ),
+          }
+        : prev
+    );
+  }
   const hasCriteria = !!feedback && feedback.criteria.length > 0;
   const mathIsForThisDraft = !!feedback?.mathCheck && !!draftDoc && feedback.mathCheck.documentId === draftDoc.id;
 
@@ -253,6 +386,126 @@ export function UploadAndOutputsClient({
     }
   }
 
+  // The whole round in one click: math check (reused when done on this draft) →
+  // criteria → student feedback, plus the comparison when your marking is written.
+  // It runs in the app, not in this request: the page polls for it, so closing the
+  // page or losing the connection does not lose the work.
+  const [runStage, setRunStage] = useState<string | null>(null);
+  const pollTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  function takeRunResult(run: { state: string; stage?: string; error?: string; result?: { output: IaOutputRow; review: IaCalibrationReview | null; notes: string[] } }) {
+    if (run.state === "running") {
+      setRunningAll(true);
+      setRunStage(run.stage ?? null);
+      pollTimer.current = setTimeout(pollRun, 5000);
+      return;
+    }
+    setRunningAll(false);
+    setRunStage(null);
+    if (run.state === "error") {
+      setFeedbackError(run.error ?? "The run failed.");
+      return;
+    }
+    const r = run.result;
+    if (!r) return;
+    const fresh = injectNameDraftFeedback(r.output.content as IaDraftFeedback, studentName, pseudonym);
+    lastSaved.current = JSON.stringify({ outputId: r.output.id, content: fresh });
+    setFeedback(fresh);
+    setFeedbackOutputId(r.output.id);
+    setFeedbackStatus(r.output.status);
+    setRunNotes(r.notes ?? []);
+    if (r.review !== undefined) setReviewFromRun(r.review);
+    router.refresh();
+  }
+
+  async function pollRun() {
+    try {
+      const res = await fetch(`/api/ia/draft-feedback/run-all?explorationId=${explorationId}`, { cache: "no-store" });
+      const json = await res.json().catch(() => null);
+      if (!res.ok || !json) {
+        pollTimer.current = setTimeout(pollRun, 8000);
+        return;
+      }
+      if (!json.run) {
+        // Nothing going (or it finished and was handed over elsewhere): refresh from the server.
+        setRunningAll(false);
+        setRunStage(null);
+        router.refresh();
+        return;
+      }
+      takeRunResult(json.run);
+    } catch {
+      pollTimer.current = setTimeout(pollRun, 8000);
+    }
+  }
+
+  async function runEverything() {
+    if (!(await saveFeedback())) return;
+    setRunningAll(true);
+    setRunStage("math");
+    setFeedbackError(null);
+    setRunNotes([]);
+    try {
+      const res = await fetch("/api/ia/draft-feedback/run-all", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ explorationId }),
+      });
+      const json = await res.json().catch(() => null);
+      if (!res.ok) {
+        setRunningAll(false);
+        setRunStage(null);
+        setFeedbackError((json && json.error) ?? `Run failed (${res.status}).`);
+        return;
+      }
+      takeRunResult(json.run);
+    } catch {
+      setRunningAll(false);
+      setRunStage(null);
+      setFeedbackError("Network error — could not reach the server.");
+    }
+  }
+
+  // A run started earlier (this page was closed or reloaded meanwhile) is picked up again.
+  useEffect(() => {
+    void pollRun();
+    return () => {
+      if (pollTimer.current) clearTimeout(pollTimer.current);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [explorationId]);
+
+  // Writes the per-criterion student feedback from what is on screen (saved first,
+  // so level overrides, checklist changes and comments are all in). Re-runnable.
+  async function writeStudentFeedback() {
+    if (!(await saveFeedback())) return;
+    setWritingStudent(true);
+    setFeedbackError(null);
+    try {
+      const res = await fetch("/api/ia/draft-feedback/student-feedback", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ explorationId }),
+      });
+      const json = await res.json().catch(() => null);
+      if (!res.ok) {
+        setFeedbackError(`Student feedback failed: ${(json && json.error) ?? `error ${res.status}`}`);
+        return;
+      }
+      const output = json.output as IaOutputRow;
+      const fresh = injectNameDraftFeedback(output.content as IaDraftFeedback, studentName, pseudonym);
+      lastSaved.current = JSON.stringify({ outputId: output.id, content: fresh });
+      if (feedbackStatus === "approved" && output.status !== "approved") setReapprove(true);
+      setFeedback(fresh);
+      setFeedbackOutputId(output.id);
+      setFeedbackStatus(output.status);
+    } catch {
+      setFeedbackError("Network error — could not reach the server.");
+    } finally {
+      setWritingStudent(false);
+    }
+  }
+
   // Saves what is on screen. Autosave calls it a moment after each change; Approve
   // and the downloads call it first. The screen is never replaced by the reply, so
   // typing during a save is not lost.
@@ -270,6 +523,10 @@ export function UploadAndOutputsClient({
       if (res.ok) {
         lastSaved.current = body;
         setSaveError(null);
+        if (relocateAfterSave.current) {
+          relocateAfterSave.current = false;
+          router.refresh(); // finds the words of a new highlight on the page
+        }
         return true;
       }
       setSaveError(`Not saved (error ${res.status}) — will try again on your next change.`);
@@ -283,8 +540,12 @@ export function UploadAndOutputsClient({
   }
 
   // Saves first, so the PDF carries every edit on screen, then downloads.
-  async function downloadPdf(version: "teacher" | "student") {
-    await saveFeedback();
+  async function downloadPdf(version: "teacher" | "student" | "student-feedback") {
+    // The PDF is built from what is saved, so a failed save would hand out a stale copy.
+    if (!(await saveFeedback())) {
+      setFeedbackError("Your latest changes could not be saved, so the PDF was not downloaded — try again in a moment.");
+      return;
+    }
     const a = document.createElement("a");
     a.href = `/api/ia/draft-feedback/pdf?explorationId=${explorationId}&version=${version}`;
     a.download = "";
@@ -375,9 +636,10 @@ export function UploadAndOutputsClient({
   }
 
   const liveTotal = marks ? marks.criteria.reduce((sum, c) => sum + (c.final ?? c.proposed), 0) : 0;
-  const pct = Math.round((liveTotal / 20) * 100);
+  const pct = Math.round((liveTotal / iaTotal) * 100);
 
   return (
+    <IaSchemeContext.Provider value={{ criteria, total: iaTotal }}>
     <div className="space-y-8">
       {/* Draft */}
       <section className="rounded-lg border border-slate-200 bg-white p-4">
@@ -396,27 +658,85 @@ export function UploadAndOutputsClient({
             onFile={(f) => uploadFile("draft", f)}
           />
         </div>
-        {draftDoc && <div className="mt-1"><LengthNote label="Draft length" count={wordCount(draftDoc.text)} /></div>}
+        {draftDoc && <div className="mt-1"><LengthNote label="Draft length" count={wordCount(draftDoc.text)} mathematics={mathematics} /></div>}
         {uploadError && <p className="mt-2 text-sm text-rose-700">{uploadError}</p>}
 
         {draftDoc && (
           <div className="mt-4">
-            <button
-              type="button"
-              onClick={generateFeedback}
-              disabled={generatingFeedback || runningMath}
-              className="rounded-md bg-slate-900 px-3 py-1.5 text-sm font-medium text-white hover:bg-slate-700 disabled:opacity-50"
-            >
-              {generatingFeedback ? "Generating…" : hasCriteria ? "Regenerate feedback" : "Generate draft feedback"}
-            </button>
-            <button
-              type="button"
-              onClick={runMathCheckOnly}
-              disabled={generatingFeedback || runningMath}
-              className="ml-2 rounded-md border border-slate-300 px-3 py-1.5 text-sm font-medium hover:bg-slate-100 disabled:opacity-50"
-            >
-              {runningMath ? "Checking the math…" : mathIsForThisDraft ? "Run math check again" : "Run math check only"}
-            </button>
+            {mathematics && (
+            <CalibrationPanel
+              explorationId={explorationId}
+              initialMarking={markingText}
+              onMarkingChange={setMarkingText}
+              initialReview={reviewFromRun !== undefined ? reviewFromRun : calibrationReview}
+              key={reviewFromRun?.comparedAt ?? calibrationReview?.comparedAt ?? "none"}
+              hasFeedback={hasCriteria}
+              feedbackGeneratedAt={feedback?.generatedAt ?? null}
+              currentLevels={Object.fromEntries((feedback?.criteria ?? []).map((c) => [c.criterion, c.level ?? 0]))}
+              onUseMyLevels={(levels) =>
+                setFeedback((prev) =>
+                  prev
+                    ? { ...prev, criteria: prev.criteria.map((c) => (c.criterion in levels ? { ...c, level: levels[c.criterion] } : c)) }
+                    : prev
+                )
+              }
+            />
+            )}
+            <div className="mt-3 flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={runEverything}
+                disabled={runningAll || generatingFeedback || runningMath || writingStudent}
+                title={
+                  mathematics
+                    ? `Math check${mathIsForThisDraft ? " (reused)" : ""} → criteria → student feedback${markingText.trim() ? " → comparison with your marking" : ""}`
+                    : "Criteria → student feedback"
+                }
+                className="rounded-md bg-indigo-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
+              >
+                {runningAll ? (runStage === "criteria" && !mathematics ? "Judging the criteria…" : STAGE_LABEL[runStage ?? ""]) ?? "Running everything…" : hasCriteria ? "Run everything again" : "Run everything"}
+              </button>
+              <span className="text-xs text-slate-500">
+                {mathematics ? (
+                  <>
+                    {mathIsForThisDraft ? "math check (reused)" : "math check"} → criteria → student feedback
+                    {markingText.trim() ? " → comparison with your marking" : ""}
+                  </>
+                ) : (
+                  "criteria → student feedback"
+                )}
+              </span>
+            </div>
+            <details className="mt-2">
+              <summary className="cursor-pointer text-xs text-slate-500">Run one step only</summary>
+              <div className="mt-1 flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={generateFeedback}
+                  disabled={runningAll || generatingFeedback || runningMath}
+                  className="rounded-md border border-slate-300 px-3 py-1.5 text-sm font-medium hover:bg-slate-100 disabled:opacity-50"
+                >
+                  {generatingFeedback ? "Generating…" : hasCriteria ? "Regenerate the criteria" : "Generate draft feedback"}
+                </button>
+                {mathematics && (
+                <button
+                  type="button"
+                  onClick={runMathCheckOnly}
+                  disabled={runningAll || generatingFeedback || runningMath}
+                  className="rounded-md border border-slate-300 px-3 py-1.5 text-sm font-medium hover:bg-slate-100 disabled:opacity-50"
+                >
+                  {runningMath ? "Checking the math…" : mathIsForThisDraft ? "Run math check again" : "Run math check only"}
+                </button>
+                )}
+              </div>
+            </details>
+            {runNotes.length > 0 && (
+              <ul className="mt-2 list-disc pl-5 text-xs text-amber-800">
+                {runNotes.map((n, i) => (
+                  <li key={i}>{n}</li>
+                ))}
+              </ul>
+            )}
             {mathIsForThisDraft && !generatingFeedback && (
               <p className="mt-1 text-xs text-slate-500">
                 Generating feedback reuses this draft&rsquo;s math check (and your edits to it); use
@@ -458,6 +778,13 @@ export function UploadAndOutputsClient({
                       onSelect={(id) => {
                         setActiveId(id);
                         scrollToNote(id);
+                      }}
+                      {...(mathematics ? {} : { names: Object.fromEntries(criteria.map((c) => [c.key, c.name])) })}
+                      canRemove={(id) => /^(ev|ck|math|own)-/.test(id)}
+                      onRemove={removeHighlight}
+                      addable={{
+                        criteria: feedback.criteria.map((c) => ({ key: c.criterion, name: nameOf(c.criterion) })),
+                        onAdd: addOwnHighlight,
                       }}
                     />
                   </div>
@@ -507,7 +834,7 @@ export function UploadAndOutputsClient({
                   <CriterionFeedback
                     key={c.criterion}
                     mark={c}
-                    max={MAX_BY_CRITERION[c.criterion] ?? 0}
+                    max={maxOf(c.criterion)}
                     rubric={rubric.find((r) => r.criterion === c.criterion)}
                     meanings={itemMeanings}
                     onChange={(next) =>
@@ -548,6 +875,54 @@ export function UploadAndOutputsClient({
                     className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
                   />
                 </div>
+                <div className="rounded-md border border-indigo-200 bg-indigo-50/60 p-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <p className="text-sm font-medium text-slate-700">Written feedback for the student</p>
+                      <p className="text-xs text-slate-500">
+                        {feedback.studentFeedbackAt
+                          ? `Written ${new Date(feedback.studentFeedbackAt).toLocaleString()} from your reviewed levels, checklist, comments and the math findings. Edit below, or write it again after changes.`
+                          : "Review the levels, checklist and your comments above, then write the per-criterion feedback the student receives (level, why, and what is incorrect, missing or could be improved, with where)."}
+                      </p>
+                    </div>
+                    <span className="flex items-center gap-2">
+                      {feedback.criteria.some((c) => c.studentFeedback?.trim()) && (
+                        <CopyButton text={studentFeedbackText(feedback, criteria)} label={`Copy feedback (${criteria[0]?.key ?? "A"}–${criteria[criteria.length - 1]?.key ?? "E"} + overall)`} />
+                      )}
+                      <button
+                        type="button"
+                        onClick={writeStudentFeedback}
+                        disabled={writingStudent || generatingFeedback || runningMath || !hasCriteria}
+                        className="rounded-md bg-indigo-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
+                      >
+                        {writingStudent ? "Writing…" : feedback.studentFeedbackAt ? "Write student feedback again" : "Write student feedback"}
+                      </button>
+                    </span>
+                  </div>
+                  {feedback.criteria.some((c) => c.studentFeedback !== undefined) && (
+                    <div className="mt-3 space-y-3">
+                      {feedback.criteria.map((c) => (
+                        <div key={c.criterion} className="rounded-md border border-indigo-100 bg-white p-2">
+                          <span className="text-sm font-medium text-slate-800">
+                            {c.criterion} · {nameOf(c.criterion)} — {c.level}/{maxOf(c.criterion)}
+                          </span>
+                          <textarea
+                            value={c.studentFeedback ?? ""}
+                            onChange={(e) =>
+                              setFeedback((prev) =>
+                                prev
+                                  ? { ...prev, criteria: prev.criteria.map((x) => (x.criterion === c.criterion ? { ...x, studentFeedback: e.target.value } : x)) }
+                                  : prev
+                              )
+                            }
+                            rows={Math.min(14, Math.max(4, Math.ceil((c.studentFeedback ?? "").length / 110)))}
+                            className="mt-1 w-full rounded-md border border-slate-200 px-2 py-1.5 text-sm leading-relaxed"
+                          />
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
                 <ToddleComment
                   value={feedback.toddleComment ?? ""}
                   onChange={(v) => setFeedback((prev) => (prev ? { ...prev, toddleComment: v } : prev))}
@@ -570,6 +945,11 @@ export function UploadAndOutputsClient({
                     )}
                   </span>
                   <span className="ml-auto flex flex-wrap items-center gap-2">
+                    {reapprove && feedbackStatus !== "approved" && (
+                      <span className="rounded bg-amber-100 px-2 py-1 text-xs font-medium text-amber-900">
+                        Rewritten: read the new student feedback, then approve again
+                      </span>
+                    )}
                     <button
                       type="button"
                       onClick={approveFeedback}
@@ -592,12 +972,21 @@ export function UploadAndOutputsClient({
                     </button>
                     <button
                       type="button"
-                      onClick={() => downloadPdf("student")}
+                      onClick={() => downloadPdf("student-feedback")}
                       disabled={savingFeedback}
-                      title="Highlights and comments only: no levels, no corrections"
+                      title="A separate document for the student: colour key, levels and the written feedback per criterion"
                       className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium hover:bg-slate-100 disabled:opacity-50"
                     >
-                      Student PDF
+                      Student feedback PDF
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => downloadPdf("student")}
+                      disabled={savingFeedback}
+                      title="The student's draft with only the highlights that need fixing; each note opens on click (or hover). No corrections."
+                      className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium hover:bg-slate-100 disabled:opacity-50"
+                    >
+                      Annotated draft
                     </button>
                   </span>
                 </div>
@@ -623,7 +1012,7 @@ export function UploadAndOutputsClient({
             onFile={(f) => uploadFile("final", f)}
           />
         </div>
-        {finalDoc && <div className="mt-1"><LengthNote label="Final length" count={wordCount(finalDoc.text)} /></div>}
+        {finalDoc && <div className="mt-1"><LengthNote label="Final length" count={wordCount(finalDoc.text)} mathematics={mathematics} /></div>}
 
         {finalDoc && (
           <div className="mt-4">
@@ -643,7 +1032,7 @@ export function UploadAndOutputsClient({
                   <CriterionMarkPanel
                     key={c.criterion}
                     mark={c}
-                    max={MAX_BY_CRITERION[c.criterion] ?? 0}
+                    max={maxOf(c.criterion)}
                     onChange={(next) =>
                       setMarks((prev) => {
                         if (!prev) return prev;
@@ -654,7 +1043,7 @@ export function UploadAndOutputsClient({
                   />
                 ))}
                 <div className="rounded-md bg-slate-50 p-3 text-sm font-semibold">
-                  IA mark: {liveTotal} / 20 <span className="font-normal text-slate-500">({pct}%)</span>
+                  IA mark: {liveTotal} / {iaTotal} <span className="font-normal text-slate-500">({pct}%)</span>
                 </div>
                 {marks.authenticity && <AuthenticityPanel authenticity={marks.authenticity} />}
                 <ToddleComment
@@ -688,6 +1077,7 @@ export function UploadAndOutputsClient({
       {/* Draft → final progress */}
       {feedback && marks && <DraftFinalDelta feedback={feedback} marks={marks} />}
     </div>
+    </IaSchemeContext.Provider>
   );
 }
 
@@ -722,7 +1112,7 @@ function ToddleComment({ value, onChange }: { value: string; onChange: (v: strin
   return (
     <div className="rounded-md border border-indigo-200 bg-indigo-50/60 p-3">
       <div className="flex items-center justify-between">
-        <label className="text-sm font-medium text-slate-700">Toddle comment (for the student)</label>
+        <label className="text-sm font-medium text-slate-700">Overall comment (Toddle; also closes the student PDF)</label>
         <CopyButton text={value} />
       </div>
       <textarea
@@ -768,25 +1158,26 @@ function AuthenticityPanel({ authenticity }: { authenticity: { level: "ok" | "lo
 
 /** The levels at a glance, coloured by band; each chip shows its criterion's card. */
 function LevelStrip({ criteria }: { criteria: IaDraftCriterionFeedback[] }) {
+  const { maxOf, nameOf, total: iaTotal } = useIaScheme();
   const total = criteria.reduce((sum, c) => sum + (c.level ?? 0), 0);
   return (
     <span className="flex flex-wrap items-center gap-1.5">
       {criteria.map((c) => {
-        const max = MAX_BY_CRITERION[c.criterion] ?? 0;
+        const max = maxOf(c.criterion);
         const b = band(c.level ?? 0, max);
         return (
           <button
             key={c.criterion}
             type="button"
             onClick={() => document.getElementById(`crit-card-${c.criterion}`)?.scrollIntoView({ block: "start", behavior: "smooth" })}
-            title={NAME_BY_CRITERION[c.criterion]}
+            title={nameOf(c.criterion)}
             className={`rounded-full px-2 py-0.5 text-xs font-semibold ${b.badge}`}
           >
             {c.criterion} {c.level}/{max}
           </button>
         );
       })}
-      <span className="ml-1 text-sm font-semibold text-slate-700 tabular-nums">{total}/20</span>
+      <span className="ml-1 text-sm font-semibold text-slate-700 tabular-nums">{total}/{iaTotal}</span>
     </span>
   );
 }
@@ -804,6 +1195,7 @@ function CriterionFeedback({
   meanings: Record<string, string>;
   onChange: (next: IaDraftCriterionFeedback) => void;
 }) {
+  const { nameOf } = useIaScheme();
   const level = mark.level ?? 0;
   const b = band(level, max);
   const evidence = mark.evidence ?? [];
@@ -811,7 +1203,7 @@ function CriterionFeedback({
     <div id={`crit-card-${mark.criterion}`} className={`rounded-md border border-l-4 border-slate-200 ${b.border} scroll-mt-2 p-3`}>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className="text-sm font-semibold uppercase tracking-wide text-slate-600">
-          Criterion {mark.criterion} · {NAME_BY_CRITERION[mark.criterion]}
+          Criterion {mark.criterion} · {nameOf(mark.criterion)}
         </h3>
         <div className="flex items-center gap-2">
           <span className={`rounded-full px-2 py-0.5 text-xs font-medium ${b.badge}`}>{b.label}</span>
@@ -831,12 +1223,43 @@ function CriterionFeedback({
         </div>
       </div>
 
+      <ChecklistPanel
+        rubric={rubric}
+        marks={mark.checklist ?? []}
+        level={level}
+        meanings={meanings}
+        onChange={(checklist) => onChange({ ...mark, checklist })}
+      />
       {evidence.length > 0 && (
-        <div className="mt-2 rounded bg-slate-50 p-2 text-sm">
-          <p className="text-xs font-medium text-slate-500">Evidence in the draft</p>
-          <ul className="mt-1 space-y-1">
+        <details className="mt-3 rounded border border-slate-200 bg-slate-50 p-2">
+          <summary className="cursor-pointer text-sm font-medium text-slate-700">
+            Evidence in the draft — {evidence.length} quote{evidence.length === 1 ? "" : "s"}
+            {evidence.some((e) => e.kind === "issue") && (
+              <span className="text-rose-700"> · {evidence.filter((e) => e.kind === "issue").length} to fix</span>
+            )}
+          </summary>
+          <ul className="mt-2 space-y-1 text-sm">
             {evidence.map((e, i) => (
-              <li key={i} id={noteDomId(evidenceId(mark.criterion, i))} className="rounded text-slate-700 transition-shadow">
+              <li
+                key={i}
+                id={noteDomId(evidenceId(mark.criterion, i))}
+                className={`rounded transition-shadow ${e.removed ? "text-slate-400 line-through" : "text-slate-700"}`}
+              >
+                <button
+                  type="button"
+                  onClick={() =>
+                    onChange({ ...mark, evidence: evidence.map((x, k) => (k === i ? { ...x, removed: !x.removed } : x)) })
+                  }
+                  title={e.removed ? "Put this highlight back" : "Take this highlight off the draft and the PDFs"}
+                  className="mr-1 rounded border border-slate-300 bg-white px-1 text-[11px] text-slate-600 no-underline hover:bg-slate-100"
+                >
+                  {e.removed ? "Restore" : "×"}
+                </button>
+                {e.kind && (
+                  <span className={`mr-1 rounded px-1 text-[10px] uppercase ${e.kind === "issue" ? "bg-rose-100 text-rose-800" : "bg-emerald-100 text-emerald-800"}`}>
+                    {e.kind}
+                  </span>
+                )}
                 <span className="font-medium">&ldquo;{e.quote}&rdquo;</span>{" "}
                 <span className="text-xs text-slate-400">— {e.location}</span>
                 <LocateButton id={evidenceId(mark.criterion, i)} />
@@ -844,6 +1267,56 @@ function CriterionFeedback({
               </li>
             ))}
           </ul>
+        </details>
+      )}
+
+      {(mark.ownHighlights ?? []).length > 0 && (
+        <div className="mt-3 rounded border border-blue-200 bg-blue-50/50 p-2">
+          <p className="text-sm font-medium text-slate-700">Your highlights</p>
+          <ul className="mt-1 space-y-2 text-sm">
+            {(mark.ownHighlights ?? []).map((h) => {
+              const id = ownId(mark.criterion, h.id);
+              const set = (patch: Partial<IaOwnHighlight>) =>
+                onChange({ ...mark, ownHighlights: (mark.ownHighlights ?? []).map((x) => (x.id === h.id ? { ...x, ...patch } : x)) });
+              return (
+                <li key={h.id} id={noteDomId(id)} className="rounded transition-shadow">
+                  <div className="flex flex-wrap items-center gap-1 text-xs text-slate-600">
+                    <select
+                      value={h.kind}
+                      onChange={(e) => set({ kind: e.target.value as IaOwnHighlight["kind"] })}
+                      className="rounded border border-slate-300 px-1 py-0.5 text-[11px]"
+                    >
+                      <option value="issue">to fix</option>
+                      <option value="strength">strength</option>
+                    </select>
+                    <span className="min-w-0 flex-1 truncate">
+                      {h.box ? `A box on page ${h.page}` : <>&ldquo;{h.quote}&rdquo;</>}
+                    </span>
+                    <LocateButton id={id} />
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onChange({ ...mark, ownHighlights: (mark.ownHighlights ?? []).filter((x) => x.id !== h.id) })
+                      }
+                      className="rounded border border-slate-300 bg-white px-1.5 text-[11px] hover:bg-slate-100"
+                    >
+                      Remove
+                    </button>
+                  </div>
+                  <textarea
+                    value={h.comment}
+                    onChange={(e) => set({ comment: e.target.value })}
+                    rows={2}
+                    className="mt-1 w-full rounded border border-slate-300 px-2 py-1 text-sm"
+                  />
+                </li>
+              );
+            })}
+          </ul>
+          <p className="mt-1 text-xs text-slate-500">
+            &ldquo;To fix&rdquo; highlights are on the student&rsquo;s copy too; strengths only on yours. If words are not
+            found on the page (no &ldquo;p.&rdquo; button), copy them again exactly as they are in the draft.
+          </p>
         </div>
       )}
 
@@ -864,13 +1337,6 @@ function CriterionFeedback({
           className="mt-1 w-full rounded-md border border-slate-300 px-2 py-1.5 text-sm"
         />
       </div>
-      <ChecklistPanel
-        rubric={rubric}
-        marks={mark.checklist ?? []}
-        level={level}
-        meanings={meanings}
-        onChange={(checklist) => onChange({ ...mark, checklist })}
-      />
     </div>
   );
 }
@@ -906,13 +1372,14 @@ function CriterionMarkPanel({
   max: number;
   onChange: (next: IaCriterionMark) => void;
 }) {
+  const { nameOf } = useIaScheme();
   const finalValue = mark.final ?? mark.proposed;
   const b = band(finalValue, max);
   return (
     <div className={`rounded-md border border-l-4 border-slate-200 ${b.border} p-3`}>
       <div className="flex items-center justify-between">
         <h3 className="text-sm font-semibold uppercase tracking-wide text-slate-600">
-          Criterion {mark.criterion} · {NAME_BY_CRITERION[mark.criterion]}
+          Criterion {mark.criterion} · {nameOf(mark.criterion)}
         </h3>
         <span className="text-xs text-slate-500">
           Proposed: {mark.proposed} / {max}
@@ -949,6 +1416,7 @@ function CriterionMarkPanel({
 
 /** Deterministic comparison of the draft's evidenced level vs the final mark, per criterion. */
 function DraftFinalDelta({ feedback, marks }: { feedback: IaDraftFeedback; marks: IaFinalMarks }) {
+  const { nameOf } = useIaScheme();
   const finalByCriterion: Record<string, number> = Object.fromEntries(
     marks.criteria.map((c) => [c.criterion, c.final ?? c.proposed])
   );
@@ -983,7 +1451,7 @@ function DraftFinalDelta({ feedback, marks }: { feedback: IaDraftFeedback; marks
             {rows.map((r) => (
               <tr key={r.criterion} className="border-t border-slate-100">
                 <td className="py-1.5 pr-4 text-slate-700">
-                  {r.criterion} · {NAME_BY_CRITERION[r.criterion]}
+                  {r.criterion} · {nameOf(r.criterion)}
                 </td>
                 <td className="py-1.5 pr-4 text-slate-600">{r.from}</td>
                 <td className="py-1.5 pr-4 text-slate-600">{r.to}</td>

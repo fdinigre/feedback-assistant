@@ -8,6 +8,8 @@ import type {
   TranscriptQuestion,
 } from "@/lib/types";
 import { questionNeedsReview } from "@/lib/submissions/review-state";
+import { isTeacherSetLevel } from "@/lib/marks-import/labels";
+import { effectiveLevel, effectivePoints } from "@/lib/assessment/ai-default";
 
 /**
  * Compact "at a glance" strip so the teacher can check the tool's marks
@@ -45,7 +47,7 @@ export function MarksSummary({
   const hasAnyGrading = rows.some((r) => r.grading);
   const total = rows.reduce((sum, r) => {
     if (!r.grading) return sum;
-    return sum + (r.grading.finalPoints ?? r.grading.conservativePoints);
+    return sum + effectivePoints(r.grading);
   }, 0);
   const maxTotal = questions.reduce((sum, q) => sum + q.max_points, 0);
 
@@ -70,7 +72,7 @@ export function MarksSummary({
         {rows.map(({ question, grading }, i) => {
           // The mark on record: the teacher's, else the conservative pass —
           // the same one the report, the exports and Criterion A use.
-          const points = grading ? grading.finalPoints ?? grading.conservativePoints : null;
+          const points = grading ? effectivePoints(grading) : null;
           const disagree = !!grading && grading.proposedPoints !== grading.conservativePoints;
           const difference = differenceByQuestionId.get(question.id);
           // A mark that disagrees with the teacher's own sheet outranks a shaky
@@ -166,8 +168,11 @@ export function MarksSummary({
               {i > 0 && <span className="mx-1.5 text-slate-300">·</span>}
               <span className="font-medium text-slate-700">{cl.criterion}</span>
               <span className="ml-1 font-semibold text-slate-800">
-                {cl.level_final ?? cl.level_conservative}
+                {effectiveLevel(cl, null)}
               </span>
+              {isTeacherSetLevel(cl.evidence) ? (
+                <span className="ml-1 text-slate-500">(yours)</span>
+              ) : (
               <span
                 className="ml-1 text-slate-500"
                 title={
@@ -178,6 +183,7 @@ export function MarksSummary({
               >
                 (AI proposed {cl.level_proposed} · conservative {cl.level_conservative})
               </span>
+              )}
             </span>
           ))}
         </div>

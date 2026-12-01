@@ -8,12 +8,6 @@ import type { Criterion } from "@/lib/types";
 
 const initialState: CriteriaState = { error: null };
 
-const NAMES: Record<Criterion, string> = {
-  A: "Knowing and understanding",
-  B: "Investigating patterns",
-  C: "Communicating",
-  D: "Applying mathematics in real-life contexts",
-};
 
 /**
  * The criteria the assessment assesses, for when one was missed at creation. A
@@ -23,9 +17,12 @@ export function CriteriaEditor({
   assessmentId,
   criteria,
   gradedCounts,
+  names: NAMES,
 }: {
   assessmentId: number;
   criteria: Criterion[];
+  /** The titles of criteria A to D for the class's subject. */
+  names: Record<Criterion, string>;
   /** Papers with a level for each criterion; one with any cannot be taken away. */
   gradedCounts: Partial<Record<Criterion, number>>;
 }) {

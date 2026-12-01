@@ -128,9 +128,25 @@ export function GradesTable({ table }: { table: GradesTableData }) {
                     table.criteria.map((c) => {
                       const cell = row.levels[c];
                       if (!cell) {
+                        // No level from the app (marked by hand): she can set one here.
+                        const k = key(row.submissionId, c);
                         return (
-                          <td key={c} className="px-3 py-1.5 text-center text-slate-300">
-                            —
+                          <td key={c} className="px-3 py-1 text-center">
+                            <select
+                              aria-label={`Criterion ${c} for ${row.name}`}
+                              title="No level yet. Choose one to set it."
+                              value=""
+                              disabled={saving[k] || confirming}
+                              onChange={(e) => e.target.value !== "" && change(row.submissionId, c, Number(e.target.value))}
+                              className="cursor-pointer appearance-none rounded border border-dashed border-slate-300 bg-transparent px-2 py-0.5 text-center text-base text-slate-400 hover:border-slate-400 focus:border-slate-400 focus:outline-none disabled:opacity-50"
+                            >
+                              <option value="">—</option>
+                              {LEVELS.map((n) => (
+                                <option key={n} value={n}>
+                                  {n}
+                                </option>
+                              ))}
+                            </select>
                           </td>
                         );
                       }
@@ -141,7 +157,7 @@ export function GradesTable({ table }: { table: GradesTableData }) {
                             aria-label={`Criterion ${c} for ${row.name}`}
                             title={
                               cell.provisional
-                                ? `Not confirmed — the tool proposed ${cell.proposed}, cautiously ${cell.conservative}`
+                                ? `Not confirmed — showing the tool's default; it proposed ${cell.proposed}, cautiously ${cell.conservative}`
                                 : `Confirmed · the tool proposed ${cell.proposed}`
                             }
                             value={cell.level}

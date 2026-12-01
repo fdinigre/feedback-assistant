@@ -71,7 +71,7 @@ export default function AssessmentsPage() {
                 </td>
                 <td className="py-2 pr-4">Grade {a.grade}</td>
                 <td className="py-2 pr-4">
-                  {a.assessment_type === "fm_test" ? "Points" : a.criteria.join(", ")}
+                  {a.assessment_type === "fm_test" ? "Points" : a.assessment_type === "project" ? `Project · ${a.criteria.join(", ")}` : a.criteria.join(", ")}
                 </td>
                 <td className="py-2 pr-4">{a.date ?? "—"}</td>
                 <td className="py-2 pr-4">

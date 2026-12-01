@@ -3,9 +3,11 @@ import "server-only";
 import fs from "node:fs";
 import path from "node:path";
 
+import { dpRulesFor, dpSubjectTitle } from "@/lib/profiles/dp-rules";
 import {
   getApplicableMarkingInstructions,
   getAssessment,
+  getClass,
   getStudent,
   getSubmission,
   listQuestions,
@@ -53,64 +55,7 @@ export class UnresolvedFlagsError extends Error {
 // are appended on top when present.
 // ---------------------------------------------------------------------------
 
-export const DEFAULT_DP_RULES = `IB DP MATHEMATICS MARKING RULES (Instructions to Examiners — default summary).
-Apply the mark scheme annotations literally. Never award full marks automatically for a correct final
-answer — you must inspect ALL of the working.
-
-M->A DEPENDENCY: in general do NOT award an A mark after an M0 on the same method — A marks depend on the
-preceding M marks. "M1A1" on one line means M1 for the method attempt + A1 for the correct values. Two or
-more A marks on the same line are independent of each other (A0A1A1 is possible). A2 / M2 / A3 are NOT
-split into halves unless a Note says so.
-
-IMPLIED MARKS "(M1)": award an implied mark only if the correct work is seen OR is clearly implied by the
-subsequent development / final answer.
-
-FOLLOW-THROUGH (ft) — applies ONLY after an error: a wrong value from an earlier part, used correctly in a
-later part, still earns the later marks. Normally visible working is required, EXCEPT when every mark of the
-part is an answer/implied mark — then the correct answer computed on the wrong value is enough. WITHIN the
-same part, after the error there are no more A marks for work that uses the error, but M marks still apply.
-An error that greatly simplifies the question -> fewer ft marks (examiner judgement). An impossible value
-(probability > 1, sin θ = 1.5, a non-integer where an integer is required) -> no final-answer mark.
-Contradicting given data, or a failed "show that" followed by using the student's own value instead of the
-given one -> no ft. The word "their" in the scheme signals that ft is expected. An error in one part but a
-correct answer in the next -> award, UNLESS the command term is a strict "Hence" (no "or otherwise").
-
-FURTHER WORKING (FUW): once the correct answer is seen, later incorrect working is ignored — EXCEPT when the
-later incorrect value feeds a subsequent part: then retain the part's final A1 and follow through onward.
-
-MIS-READ (MR): the student copies a value from the question stem wrongly -> penalise ONCE (withhold the
-first mark of the part, award the rest on the value the student read). Mis-copying the student's OWN earlier
-work is an error, not MR. With no visible working you cannot infer MR.
-
-ANSWER GIVEN (AG): where the answer is printed in the question, the answer alone is worth zero — marks
-depend on the full development. In a "show that" the student need not rewrite the AG line unless a Note says so.
-
-ALTERNATIVE METHODS: follow the path the student actually took (METHOD 1 / METHOD 2, EITHER…OR). A strict
-"Hence" accepts only the requested method.
-
-EQUIVALENT FORMS: accept international notation (1,9 = 1.9; 1 000 = 1,000). Calculator notation is acceptable
-for intermediate M/A marks but NOT for the final answer.
-
-ACCURACY: unless the question specifies otherwise, the final answer must be exact or correct to 3 s.f. OR
-MORE precise — the scheme prints the unrounded value in parentheses (e.g. 4150 (4145.81…)) and both, plus
-any consistent more-precise value, earn the mark. LOSE the mark for: fewer than 3 s.f., incorrect rounding,
-or ignoring an accuracy explicitly required by the question (a mark is tied to it). Intermediate A marks need
-no simplification; final answers must complete the arithmetic (√(25/4) -> 5/2; a fraction need not be in
-lowest terms — 10/4 is fine, but 10/5 must become 2).
-
-MULTIPLE SOLUTIONS: mark only the FIRST answer to a question, unless the student indicates which to mark.
-
-CROSSED-OUT WORK: any step marked [scratch] or shown as crossed out / struck through in the transcript earns
-NO marks, even if correct — the student rejected it.
-
-CORRECT-ANSWER MARKS (C1 / C2 / C3, or a mark whose descriptor is "correct answer only" / "answer only"):
-these are an ALTERNATIVE to that sub-part's method and accuracy marks — awarded when the final answer is
-correct but no working is shown — NEVER in addition to them. For a sub-part, award EITHER the method/accuracy
-breakdown (when working is shown) OR the correct-answer mark (when only the right answer appears), whichever
-credits the student more; do not award both. A sub-part can never score more than its stated [N marks] maximum.
-
-NEVER GUESS. If the rules and Notes do not resolve an ambiguity, do NOT award — set the mark false and add a
-textual flag explaining the ambiguity so the teacher decides.`;
+export { DEFAULT_DP_RULES } from "@/lib/profiles/dp-rules";
 
 // ---------------------------------------------------------------------------
 // Injectable JSON runner — defaults to the real CLI-backed runClaudeJson, but
@@ -212,6 +157,8 @@ type Pass2Subpart = { label: string; awards: Pass2Award[] };
 // ---------------------------------------------------------------------------
 
 export type GradeDpQuestionOptions = {
+  /** "Mathematics" (the default, as the prompts always said) or the class's subject. */
+  subjectTitle?: string;
   questionNumber?: string;
   pseudonym?: string;
   forbiddenNames?: string[];
@@ -234,6 +181,7 @@ export async function gradeDpQuestion(
   options: GradeDpQuestionOptions = {}
 ): Promise<DpGradingQuestion> {
   const {
+    subjectTitle = "Mathematics",
     questionNumber = transcript.questionNumber || "?",
     pseudonym = "the student",
     forbiddenNames = [],
@@ -257,7 +205,7 @@ export async function gradeDpQuestion(
   const pass1 = await runJson<Pass1Subpart[]>({
     purpose: "grade-dp-pass1",
     forbiddenNames,
-    prompt: buildPass1Prompt({ questionNumber, pseudonym, transcriptText, schemeText, rules }),
+    prompt: buildPass1Prompt({ subjectTitle, questionNumber, pseudonym, transcriptText, schemeText, rules }),
   });
   const pass1ByLabel = indexSubparts(pass1);
 
@@ -266,6 +214,7 @@ export async function gradeDpQuestion(
     purpose: "grade-dp-pass2",
     forbiddenNames,
     prompt: buildPass2Prompt({
+      subjectTitle,
       questionNumber,
       pseudonym,
       transcriptText,
@@ -357,14 +306,15 @@ function indexSubparts<T extends { label: string }>(subs: T[]): Map<string, T> {
 // ---------------------------------------------------------------------------
 
 function buildPass1Prompt(args: {
+  subjectTitle: string;
   questionNumber: string;
   pseudonym: string;
   transcriptText: string;
   schemeText: string;
   rules: string;
 }): string {
-  const { questionNumber, pseudonym, transcriptText, schemeText, rules } = args;
-  return `You are an IB DP Mathematics examiner marking question ${questionNumber} for student ${pseudonym}.
+  const { subjectTitle, questionNumber, pseudonym, transcriptText, schemeText, rules } = args;
+  return `You are an IB DP ${subjectTitle} examiner marking question ${questionNumber} for student ${pseudonym}.
 Mark STRICTLY, mark by mark, against the official mark scheme below, applying the marking rules literally.
 You are marking blind: judge ONLY the transcribed student work; do not solve the problem yourself and do not
 assume marks for a correct-looking answer without inspecting the working.
@@ -396,16 +346,24 @@ function buildPass2Prompt(args: {
   schemeText: string;
   rules: string;
   pass1: Pass1Subpart[];
+  subjectTitle: string;
 }): string {
-  const { questionNumber, pseudonym, transcriptText, schemeText, rules, pass1 } = args;
-  return `You are a SKEPTICAL SECOND EXAMINER re-checking a first examiner's marking of IB DP Mathematics
+  const { subjectTitle, questionNumber, pseudonym, transcriptText, schemeText, rules, pass1 } = args;
+  const mathematics = subjectTitle === "Mathematics";
+  return `You are a SKEPTICAL SECOND EXAMINER re-checking a first examiner's marking of IB DP ${subjectTitle}
 question ${questionNumber} for student ${pseudonym}. Your ONLY job is to find marks the first examiner awarded
 too generously and set them to false. You may NEVER raise a mark: if a mark was false it stays false; if the
 evidence fully supports an awarded mark, keep conservativeAwarded=true and leave argument empty.
 
-Be suspicious of: A marks awarded after an M0 on the same method, marks awarded without visible justification,
+${
+  mathematics
+    ? `Be suspicious of: A marks awarded after an M0 on the same method, marks awarded without visible justification,
 answer marks for values below 3 s.f. / wrongly rounded / in calculator notation, credit for crossed-out or
-illegible work, and follow-through applied where the rules forbid it. Cite the student step in your argument
+illegible work, and follow-through applied where the rules forbid it.`
+    : `Be suspicious of: marks awarded without visible justification, a vaguer or partly wrong statement credited as
+if it said the same thing, marks the scheme ties to a unit or precision the answer does not have, credit for
+crossed-out or illegible work, and error carried forward where the rules forbid it.`
+} Cite the student step in your argument
 whenever you lower a mark.
 
 ${rules}
@@ -497,8 +455,12 @@ export async function gradeDpSubmission(submissionId: number): Promise<GradeDpRe
   const markingNotes = getApplicableMarkingInstructions(assessment.id)
     .map((m) => `- ${m.text}`)
     .join("\n");
+  // The class's rules: her own text, else the subject's starting text (for
+  // mathematics, the summary the app always used, word for word).
+  const cls = assessment.class_id !== null ? getClass(assessment.class_id) : undefined;
+  const subjectTitle = dpSubjectTitle(cls?.subject);
   const rules = [
-    DEFAULT_DP_RULES,
+    dpRulesFor(cls),
     examiner ? `PAPER-SPECIFIC INSTRUCTIONS TO EXAMINERS (these take precedence):\n${examiner}` : null,
     markingNotes
       ? `TEACHER'S MARKING NOTES (apply these; they override the defaults where they conflict):\n${markingNotes}`
@@ -531,6 +493,7 @@ export async function gradeDpSubmission(submissionId: number): Promise<GradeDpRe
       const { q, tq } = item;
       const scheme = q.dp_scheme!;
       const grading = await gradeDpQuestion(tq, scheme, rules, {
+        subjectTitle,
         questionNumber: q.number,
         pseudonym,
         forbiddenNames,

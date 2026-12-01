@@ -106,7 +106,7 @@ export async function uploadMarksSheetAction(
   return { error: null };
 }
 
-export type TypedMarksResult = { error: string | null; saved: number; differing: number; settled: number };
+export type TypedMarksResult = { error: string | null; saved: number; differing: number; unmarked: number; settled: number };
 
 /**
  * Marks typed into the table instead of uploaded. Like an upload, this changes no
@@ -114,8 +114,8 @@ export type TypedMarksResult = { error: string | null; saved: number; differing:
  */
 export async function saveTypedMarksAction(assessmentId: number, marks: TypedMark[]): Promise<TypedMarksResult> {
   const assessment = getAssessment(assessmentId);
-  if (!assessment) return { error: "Assessment not found.", saved: 0, differing: 0, settled: 0 };
-  if (!Array.isArray(marks)) return { error: "Nothing to save.", saved: 0, differing: 0, settled: 0 };
+  if (!assessment) return { error: "Assessment not found.", saved: 0, differing: 0, unmarked: 0, settled: 0 };
+  if (!Array.isArray(marks)) return { error: "Nothing to save.", saved: 0, differing: 0, unmarked: 0, settled: 0 };
   const clean: TypedMark[] = marks.map((m) => ({
     submissionId: Number(m.submissionId),
     questionId: Number(m.questionId),
@@ -124,7 +124,7 @@ export async function saveTypedMarksAction(assessmentId: number, marks: TypedMar
   }));
   const result = saveTypedMarks(assessment, clean);
   revalidate(assessmentId, result.touched);
-  return { error: result.error, saved: result.saved, differing: result.differing, settled: result.settled };
+  return { error: result.error, saved: result.saved, differing: result.differing, unmarked: result.unmarked, settled: result.settled };
 }
 
 export type MarksApplyResult = {

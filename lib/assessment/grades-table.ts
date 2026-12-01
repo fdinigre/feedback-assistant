@@ -1,10 +1,15 @@
 import "server-only";
 
-import { getStudent, listCriterionLevels, listSubmissions } from "@/lib/db/queries";
+import {
+  listCriterionLevels,
+  listSubmissions,
+  getStudentShown,
+} from "@/lib/db/queries";
 import { isFmTest } from "@/lib/assessment/course";
 import { refreshDpResults } from "@/lib/submissions/dp-grading";
 import { computeSubmissionGrade } from "@/lib/students/grade-cell";
 import type { AssessmentRow, SubmissionStatus } from "@/lib/types";
+import { effectiveLevel } from "@/lib/assessment/ai-default";
 
 /** One criterion level as the table shows it. */
 export type GradeCell = {
@@ -54,7 +59,7 @@ export function buildGradesTable(assessment: AssessmentRow): GradesTable {
 
   for (const submission of listSubmissions(assessment.id)) {
     if (submission.student_id === null) continue;
-    const student = getStudent(submission.student_id);
+    const student = getStudentShown(submission.student_id);
     if (!student) continue;
     const isMarked = submission.status === "graded" || submission.status === "reviewed";
     if (submission.status !== "absent") total += 1;
@@ -67,7 +72,7 @@ export function buildGradesTable(assessment: AssessmentRow): GradesTable {
     if (kind === "levels") {
       for (const row of listCriterionLevels(submission.id)) {
         levels[row.criterion] = {
-          level: row.level_final ?? row.level_conservative,
+          level: effectiveLevel(row, assessment),
           provisional: row.level_final === null,
           proposed: row.level_proposed,
           conservative: row.level_conservative,

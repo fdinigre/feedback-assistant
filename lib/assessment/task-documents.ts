@@ -7,6 +7,8 @@ import { listTaskDocuments } from "@/lib/db/queries";
 import { getForbiddenNames, nameRegex, scrubOutput } from "@/lib/pipeline/guards";
 import { runAi } from "@/lib/ai/provider";
 import { runClaudeJson } from "@/lib/pipeline/run";
+import { wordingFor } from "@/lib/profiles/marking";
+import { criterionNames } from "@/lib/profiles/subjects";
 import { rasterizePdf } from "@/lib/pdf";
 import { extractFileText } from "./extract-text";
 import { toStoredPath } from "./file-paths";
@@ -163,7 +165,19 @@ export function taskDocumentsForGrading(assessmentId: number): string {
  * on the feedback checklist — so the model is asked for each criterion once, and
  * a repeat that slips through is dropped here.
  */
-export async function extractRubricsFromDocuments(docs: TaskDocumentRow[]): Promise<ProposedRubric[]> {
+export async function extractRubricsFromDocuments(
+  docs: TaskDocumentRow[],
+  /** The class's subject; unset = mathematics, worded as always. */
+  subjectKey?: string | null
+): Promise<ProposedRubric[]> {
+  const w = wordingFor(subjectKey);
+  const names = criterionNames(subjectKey);
+  // Mathematics keeps its original sentence, line breaks included.
+  const criterionNamesLine = w.mathematics
+    ? `Knowing and
+understanding = "A", Investigating patterns = "B", Communicating = "C", Applying mathematics in
+real-life contexts = "D".`
+    : `${names.A} = "A", ${names.B} = "B", ${names.C} = "C", ${names.D} = "D".`;
   const sources = docs.filter((d) => RUBRIC_SOURCE_KINDS.includes(d.kind) && d.text.trim() !== "");
   if (sources.length === 0) return [];
   const documents = sources
@@ -176,7 +190,7 @@ export async function extractRubricsFromDocuments(docs: TaskDocumentRow[]): Prom
   const parsed = await runClaudeJson<{ rubrics?: unknown }>({
     purpose: "task-document-rubrics",
     forbiddenNames: getForbiddenNames(),
-    prompt: `You are reading the documents an MYP mathematics teacher set for one task. Find every
+    prompt: `You are reading the documents an MYP ${w.noun} teacher set for one task. Find every
 achievement-level table in them: a table of levels 1-2 / 3-4 / 5-6 / 7-8 against what the student
 has to do. The same table is often printed in more than one document — return each criterion's
 table ONCE.
@@ -186,9 +200,7 @@ ${documents}
 For each table, ${RUBRIC_SPLIT_RULES}
 
 Also give each table its "criterion": the letter the table, or the document it is printed in, names
-("Criterion D", "Task D", "Criteria C/D"). The MYP criterion names count as well: Knowing and
-understanding = "A", Investigating patterns = "B", Communicating = "C", Applying mathematics in
-real-life contexts = "D". Use null only when nothing says. If the documents print no such table,
+("Criterion D", "Task D", "Criteria C/D"). The MYP criterion names count as well: ${criterionNamesLine} Use null only when nothing says. If the documents print no such table,
 return an empty list — do NOT invent descriptors.
 
 Return ONLY strict JSON, no prose, no code fences:

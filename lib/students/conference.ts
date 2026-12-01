@@ -1,6 +1,6 @@
 import "server-only";
 
-import { getReport, getStudent, getClass, listClassPlanEntries } from "@/lib/db/queries";
+import { getReport, getClass, listClassPlanEntries, getStudentShown } from "@/lib/db/queries";
 import { injectNameSections } from "@/lib/render/names";
 import { listGradedSubmissions } from "@/lib/students/shared";
 import {
@@ -292,7 +292,8 @@ function addDays(iso: string, days: number): string {
  * days ahead, so "coming up" cannot mean "today" in the general case.
  */
 export function buildConferenceBrief(studentId: number, from: string): ConferenceBrief | null {
-  const student = getStudent(studentId);
+  // Only ever shown on a screen (the conference page), so it follows the names switch.
+  const student = getStudentShown(studentId);
   if (!student) return null;
   const cls = getClass(student.class_id);
 

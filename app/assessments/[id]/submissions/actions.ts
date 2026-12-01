@@ -4,9 +4,15 @@ import fs from "node:fs";
 import { revalidatePath } from "next/cache";
 import {
   deleteSubmission,
+  deleteSubmissionDocument,
   getReport,
   getSubmission,
+  getSubmissionDocument,
+  listSubmissionDocuments,
   insertSubmission,
+  getAssessment,
+  listStudents,
+  listSubmissions,
   listGradings,
   listTranscripts,
   unapproveReportIfApproved,
@@ -127,4 +133,42 @@ export async function saveScratchPages(submissionId: number, formData: FormData)
 
   updateSubmission(submissionId, { scratch_pages: pages.length > 0 ? pages : null });
   refresh(submission.assessment_id);
+}
+
+/**
+ * Removes one Word file or spreadsheet from a student's submission. A PDF's
+ * pages are part of the paper's page images, so a wrong PDF is fixed by deleting
+ * the submission and uploading again.
+ */
+export async function removeSubmissionDocument(documentId: number, _formData: FormData): Promise<void> {
+  const doc = getSubmissionDocument(documentId);
+  // A PDF's or a picture's pages are numbered into the paper: those stay.
+  if (!doc || doc.kind === "pdf" || doc.kind === "image") return;
+  const submission = getSubmission(doc.submission_id);
+  if (!submission) return;
+  const others = listSubmissionDocuments(submission.id).filter((d) => d.id !== doc.id);
+  // The submission's own file can't go if it is all there is: delete the submission instead.
+  if (submission.pdf_path === doc.file_path && others.length === 0 && !submission.page_count) return;
+  deleteSubmissionDocument(doc.id);
+  if (submission.pdf_path === doc.file_path && others.length > 0) {
+    updateSubmission(submission.id, { pdf_path: others[0].file_path });
+  }
+  fs.rmSync(doc.file_path, { force: true });
+  refresh(submission.assessment_id);
+}
+
+/**
+ * For work marked on paper with no scans: one paper with no file for every student
+ * in the class who has none yet, so their marks can be typed in under "Your own
+ * marks" and their levels set on each paper. Nothing is read by the AI for these.
+ */
+export async function addPaperlessAction(assessmentId: number, _formData: FormData): Promise<void> {
+  const assessment = getAssessment(assessmentId);
+  if (!assessment || assessment.class_id === null) return;
+  const have = new Set(listSubmissions(assessmentId).map((s) => s.student_id));
+  for (const student of listStudents(assessment.class_id)) {
+    if (have.has(student.id)) continue;
+    insertSubmission({ assessment_id: assessmentId, student_id: student.id, status: "assigned" });
+  }
+  refresh(assessmentId);
 }

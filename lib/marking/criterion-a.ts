@@ -9,6 +9,7 @@ import {
 } from "@/lib/db/queries";
 import { computeLevel } from "@/lib/assessment/levels";
 import type { AssessmentRow } from "@/lib/types";
+import { effectivePoints } from "@/lib/assessment/ai-default";
 
 /**
  * Recomputes Criterion A from the marks now on file and records it as the
@@ -27,6 +28,8 @@ export function recomputeCriterionA(
   cause: string
 ): boolean {
   if (!assessment.criteria.includes("A")) return false;
+  // Judged against descriptors for this task: a changed mark does not rewrite it.
+  if (assessment.a_by_descriptors) return false;
 
   const questions = listQuestions(assessment.id);
   const bandByQuestion = new Map(questions.map((q) => [q.id, q.level_band]));
@@ -37,13 +40,26 @@ export function recomputeCriterionA(
   for (const grading of listGradings(submissionId)) {
     const band = bandByQuestion.get(grading.question_id);
     if (!band) continue;
-    const points = grading.content.finalPoints ?? grading.content.conservativePoints;
+    const points = effectivePoints(grading.content);
     pointsByBand.set(band, (pointsByBand.get(band) ?? 0) + points);
   }
 
   const level = computeLevel(pointsByBand, thresholds);
   const existing = getCriterionLevel(submissionId, "A");
-  if (!existing) return false;
+  if (!existing) {
+    // Marked by hand: no level from the app to adjust, so the marks give it outright.
+    if (pointsByBand.size === 0) return false;
+    const breakdown = [...pointsByBand.entries()].sort().map(([band, pts]) => `${band}: ${pts}`).join(", ");
+    upsertCriterionLevel({
+      submission_id: submissionId,
+      criterion: "A",
+      level_proposed: level,
+      level_conservative: level,
+      level_final: level,
+      evidence: `Worked out from ${cause} with this assessment's thresholds (points by band: ${breakdown}) -> level ${level}.`,
+    });
+    return true;
+  }
 
   const breakdown = [...pointsByBand.entries()]
     .sort()

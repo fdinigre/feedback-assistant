@@ -19,6 +19,7 @@ export function locateTargets(
   const pages = indexPdfText(doc);
   const located: Record<string, LocatedTarget> = {};
   for (const t of targets) {
+    if (!t.quote?.trim()) continue; // a drawn box is placed as it is, not found by its words
     const hit = locateQuote(pages, t.quote, t.location);
     if (!hit || hit.quads.length === 0) continue;
     const [x0, y0, x1, y1] = bounds[hit.page - 1];

@@ -35,14 +35,28 @@ export function injectNameDraftFeedback(
     toddleComment: fb.toddleComment
       ? injectName(fb.toddleComment, studentName, pseudonym)
       : fb.toddleComment,
+    // Everything on a criterion is carried as it is (the teacher's own highlights, a
+    // removed quote …); only the text fields get the name back. Listing fields one by one
+    // here once dropped every field it did not name, and the next save lost them.
     criteria: fb.criteria.map((c) => ({
+      ...c,
       criterion: c.criterion,
       level: c.level ?? 0,
       evidence: (c.evidence ?? []).map((e) => ({
+        ...e,
         quote: injectName(e.quote, studentName, pseudonym),
         location: injectName(e.location, studentName, pseudonym),
         ...(e.why ? { why: injectName(e.why, studentName, pseudonym) } : {}),
       })),
+      ...(c.ownHighlights
+        ? {
+            ownHighlights: c.ownHighlights.map((h) => ({
+              ...h,
+              comment: injectName(h.comment ?? "", studentName, pseudonym),
+              ...(h.quote ? { quote: injectName(h.quote, studentName, pseudonym) } : {}),
+            })),
+          }
+        : {}),
       strengths: c.strengths.map((s) => injectName(s, studentName, pseudonym)),
       gaps: c.gaps.map((s) => injectName(s, studentName, pseudonym)),
       suggestions: c.suggestions.map((s) => injectName(s, studentName, pseudonym)),
@@ -56,7 +70,13 @@ export function injectNameDraftFeedback(
       ...(c.teacherComment !== undefined
         ? { teacherComment: injectName(c.teacherComment, studentName, pseudonym) }
         : {}),
+      ...(c.studentFeedback !== undefined
+        ? { studentFeedback: injectName(c.studentFeedback, studentName, pseudonym) }
+        : {}),
     })),
+    ...(fb.generatedAt !== undefined ? { generatedAt: fb.generatedAt } : {}),
+    ...(fb.mathCheckedAtGeneration !== undefined ? { mathCheckedAtGeneration: fb.mathCheckedAtGeneration } : {}),
+    ...(fb.studentFeedbackAt ? { studentFeedbackAt: fb.studentFeedbackAt } : {}),
   };
 }
 

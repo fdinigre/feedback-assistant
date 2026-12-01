@@ -3,13 +3,13 @@ import "server-only";
 import {
   getAssessment,
   getMarksSheet,
-  getStudent,
   getSubmission,
   listQuestions,
   listSheetMarks,
   listSheetMarksForAssessment,
   replaceSheetMarks,
   setSheetMarkResolution,
+  getStudentShown,
 } from "@/lib/db/queries";
 import type {
   AssessmentRow,
@@ -60,7 +60,7 @@ function toDifferences(assessmentId: number, rows: SheetMarkRow[]): SheetDiffere
   const differences: SheetDifference[] = [];
   for (const [submissionId, marks] of bySubmission) {
     const submission = getSubmission(submissionId);
-    const student = submission?.student_id ? getStudent(submission.student_id) : undefined;
+    const student = submission?.student_id ? getStudentShown(submission.student_id) : undefined;
     for (const mark of marks) {
       const question = questionById.get(mark.question_id);
       if (!question) continue;

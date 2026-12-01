@@ -1,6 +1,8 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { redirect } from "next/navigation";
+import { getSubjectGuideById } from "@/lib/guides/store";
 import {
   deleteClassCascade,
   getClass,
@@ -8,6 +10,7 @@ import {
   updateClass,
 } from "@/lib/db/queries";
 import type { Course, Grade, Programme } from "@/lib/types";
+import { parseSubject } from "@/lib/profiles/subjects";
 
 export type ClassFormState = { error: string | null };
 
@@ -44,18 +47,20 @@ function parseCourse(value: FormDataEntryValue | null): Course | null {
 function resolveClassFields(
   formData: FormData
 ):
-  | { grade: Grade; programme: Programme; dp_year: 1 | 2 | null; course: Course | null }
+  | { grade: Grade; programme: Programme; dp_year: 1 | 2 | null; course: Course | null; subject: string | null }
   | { error: string } {
   const programme = parseProgramme(formData.get("programme"));
   const course = parseCourse(formData.get("course"));
+  // A subject from the other programme's list (left over when the programme was switched) counts as not set.
+  const subject = parseSubject(formData.get("subject"), programme);
   if (programme === "DP") {
     const dpYear = parseDpYear(formData.get("dp_year"));
     if (!dpYear) return { error: "Select Year 1 or Year 2 for a DP class." };
-    return { grade: dpYear === 1 ? 11 : 12, programme: "DP", dp_year: dpYear, course };
+    return { grade: dpYear === 1 ? 11 : 12, programme: "DP", dp_year: dpYear, course, subject };
   }
   const grade = parseMypGrade(formData.get("grade"));
   if (!grade) return { error: "Select the grade." };
-  return { grade, programme: "MYP", dp_year: null, course };
+  return { grade, programme: "MYP", dp_year: null, course, subject };
 }
 
 export async function createClassAction(
@@ -66,10 +71,23 @@ export async function createClassAction(
   if (!name) return { error: "Class name is required." };
   const fields = resolveClassFields(formData);
   if ("error" in fields) return { error: fields.error };
+  // The subject decides the criteria and the guide they are read from.
+  if (!fields.subject) return { error: "Choose the subject." };
 
-  insertClass({ name, ...fields });
+  const cls = insertClass({ name, ...fields });
   revalidatePath("/classes");
-  return { error: null };
+  // Straight on to the rest of the class's setup: its guide (when there is none yet) and its students.
+  redirect(`/classes/${cls.id}`);
+}
+
+/** Uses a guide already on file for this class: the class takes that guide's subject. */
+export async function useGuideForClassAction(classId: number, formData: FormData): Promise<void> {
+  const cls = getClass(classId);
+  const guide = getSubjectGuideById(Number(formData.get("guideId")));
+  if (!cls || !guide) return;
+  updateClass(classId, { subject: guide.subject });
+  revalidatePath(`/classes/${classId}`);
+  revalidatePath("/classes");
 }
 
 export async function updateClassAction(

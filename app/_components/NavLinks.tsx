@@ -4,18 +4,29 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 
 export type NavItem = { href: string; label: string };
+/** A labelled run of links; the label is left out for the first, unnamed run. */
+export type NavGroup = { label: string | null; items: NavItem[] };
 
 /**
  * The sidebar links. Client-side only so the current section can be marked —
  * with seven destinations and several of them nested, "where am I" is worth a
  * client boundary this small.
  */
-export function NavLinks({ items }: { items: NavItem[] }) {
+export function NavLinks({ groups }: { groups: NavGroup[] }) {
   const pathname = usePathname();
+  const items = groups.flatMap((g) => g.items);
 
   return (
+    <div className="space-y-5">
+      {groups.map((group, g) => (
+        <div key={group.label ?? `unlabelled-${g}`}>
+          {group.label && (
+            <p className="px-3 pb-1.5 text-xs font-medium uppercase tracking-wider text-slate-600">
+              {group.label}
+            </p>
+          )}
     <ul className="space-y-0.5">
-      {items.map((item) => {
+      {group.items.map((item) => {
         // /students must not light up on /students/conferences, which has its
         // own entry; everything else matches on its prefix.
         const active =
@@ -47,5 +58,8 @@ export function NavLinks({ items }: { items: NavItem[] }) {
         );
       })}
     </ul>
+        </div>
+      ))}
+    </div>
   );
 }

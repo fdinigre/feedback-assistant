@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { classGuideState } from "@/lib/guides/class-ready";
 import {
   getAssessmentProgressCards,
   getClassesOverview,
@@ -8,10 +9,13 @@ import {
   getThisWeek,
   type AssessmentProgressCard,
 } from "@/lib/dashboard/data";
-import { listAssessments, listStyleExamples } from "@/lib/db/queries";
+import { listAssessments, listClasses, listStyleExamples } from "@/lib/db/queries";
 import { NeedsAttention } from "./_components/NeedsAttention";
 import { StartHere } from "./_components/StartHere";
 import { ClassesStrip } from "./_components/ClassesStrip";
+import { AiStatusBanner } from "./_components/AiStatusBanner";
+import { DemoNotice } from "./_components/DemoControls";
+import { demoClassId } from "@/lib/demo/seed";
 
 export const dynamic = "force-dynamic";
 
@@ -82,17 +86,22 @@ export default function DashboardPage() {
         <h1 className="text-4xl font-semibold">{heading}</h1>
         <p className="mt-2 text-[17px] text-slate-700">
           {settingUp
-            ? "Welcome. Three steps get you to your first marked assessment."
+            ? "Welcome. Four steps get you to your first marked assessment."
             : waiting === 0
               ? "Nothing is waiting on you."
               : `${waiting} thing${waiting === 1 ? " is" : "s are"} waiting on you.`}
         </p>
       </div>
 
+      <AiStatusBanner />
+
+      {demoClassId() !== null && <DemoNotice />}
+
       {settingUp && (
         <StartHere
           classCount={classes.length}
           firstEmptyClassId={classes.find((c) => c.studentCount === 0)?.id ?? null}
+          guideNeededClassId={listClasses().find((c) => classGuideState(c).needed)?.id ?? null}
           studentCount={classes.reduce((sum, c) => sum + c.studentCount, 0)}
           assessmentCount={assessmentCount}
           hasVoiceExamples={listStyleExamples("comment").length > 0}

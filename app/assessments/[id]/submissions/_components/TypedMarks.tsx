@@ -95,12 +95,14 @@ export function TypedMarks({ assessmentId, grid }: { assessmentId: number; grid:
   return (
     <details className="rounded-lg border border-slate-200 bg-white p-4">
       <summary className="cursor-pointer text-sm font-medium text-slate-800">
-        Or type your own marks here, to compare with the app&rsquo;s
+        Type your own marks here
       </summary>
       <p className="mt-2 text-xs text-slate-500">
         Each cell shows the app&rsquo;s mark in grey. Type yours where you have one; leave the rest empty.
         Cells that differ turn amber. Saving changes no mark: the differences are listed below for you to
-        settle, as with an uploaded sheet.
+        settle, as with an uploaded sheet. Marking by hand? Type your marks for a paper the app has not
+        marked, save, then choose &ldquo;Use my mark&rdquo; below: they become the paper&rsquo;s marks, and
+        its report and the trends are built from them.
       </p>
 
       <div className="mt-3 max-h-[28rem] overflow-auto rounded-md border border-slate-200">
@@ -163,7 +165,11 @@ export function TypedMarks({ assessmentId, grid }: { assessmentId: number; grid:
           Saved {done.saved} mark{done.saved === 1 ? "" : "s"}.{" "}
           {done.differing === 0
             ? "All of them match the app."
-            : `${done.differing} differ from the app — they are listed below to settle.`}
+            : done.differing - done.unmarked > 0
+              ? `${done.differing - done.unmarked} differ from the app — they are listed below to settle.`
+              : ""}
+          {done.unmarked > 0 &&
+            ` ${done.unmarked} ${done.unmarked === 1 ? "is on a question" : "are on questions"} the app has not marked: choose \u201cUse my mark\u201d below to make ${done.unmarked === 1 ? "it the mark" : "them the marks"}, or run Grade first if you want the app\u2019s marks to compare with.`}
           {done.settled > 0 &&
             ` ${done.settled} paper${done.settled === 1 ? "" : "s"} you typed in full and that agree ${done.settled === 1 ? "is" : "are"} now settled.`}
         </p>

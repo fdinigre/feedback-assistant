@@ -11,6 +11,7 @@ import {
 import type { GradingQuestion } from "@/lib/types";
 import { recomputeCriterionA } from "@/lib/marking/criterion-a";
 import { settleIfSheetAgrees } from "@/lib/marks-import/pending";
+import { effectivePoints } from "@/lib/assessment/ai-default";
 
 type Body = {
   submissionId: number;
@@ -60,8 +61,8 @@ export async function POST(request: Request) {
   // What the mark was before this save, so an unchanged save (a re-click, a
   // transcript-only edit) doesn't un-approve the report or rewrite the level.
   const previous = getGrading(body.submissionId, body.questionId)?.content;
-  const markBefore = previous ? (previous.finalPoints ?? previous.conservativePoints) : null;
-  const markAfter = body.content.finalPoints ?? body.content.conservativePoints;
+  const markBefore = previous ? effectivePoints(previous) : null;
+  const markAfter = effectivePoints(body.content);
   const markChanged = markBefore !== markAfter;
 
   const row = upsertGrading({

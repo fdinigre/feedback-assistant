@@ -3,8 +3,16 @@ import "server-only";
 import fs from "node:fs";
 import path from "node:path";
 import Database from "better-sqlite3";
+import { builtInLibraryApplies } from "@/lib/db/builtin-gate";
+import { offsetIds, PREVIEW_DB, previewOn } from "@/lib/db/preview";
 import { REPORT_STRUCTURE } from "@/lib/style/examples";
 import { omitCrossedOut } from "@/lib/submissions/transcript-edits";
+import {
+  QUESTION_OVERRIDES,
+  RETIRED_TARGETS,
+  SPLIT_TARGETS,
+  TARGET_LIBRARY,
+} from "@/lib/learning-targets/library";
 import type { TranscriptQuestion } from "@/lib/types";
 
 const DATA_DIR = path.join(process.cwd(), "data");
@@ -15,6 +23,11 @@ if (process.env.VITEST && !process.env.MFA_DB_PATH) {
   throw new Error("Tests must set MFA_DB_PATH; refusing to open the real database.");
 }
 const DB_PATH = process.env.MFA_DB_PATH || path.join(DATA_DIR, "app.db");
+
+/** The database to open now: the real one, or the empty preview while "Preview as a new teacher" is on. */
+function currentDbPath(): string {
+  return previewOn() ? PREVIEW_DB : DB_PATH;
+}
 const SCHEMA_PATH = path.join(process.cwd(), "lib", "db", "schema.sql");
 
 let db: Database.Database | undefined;
@@ -180,6 +193,14 @@ function migrateSubmissionsForSkillScan(instance: Database.Database): void {
   const columns = instance.prepare("PRAGMA table_info(submissions)").all() as { name: string }[];
   if (columns.length === 0 || columns.some((c) => c.name === "skill_tags_scanned_at")) return;
   instance.exec("ALTER TABLE submissions ADD COLUMN skill_tags_scanned_at TEXT");
+}
+
+/** The teacher's own marking of a draft, and the comparison with the tool's feedback. */
+function migrateIaExplorationsForCalibration(instance: Database.Database): void {
+  const columns = instance.prepare("PRAGMA table_info(ia_explorations)").all() as { name: string }[];
+  if (columns.length === 0) return;
+  if (!columns.some((c) => c.name === "teacher_marking")) instance.exec("ALTER TABLE ia_explorations ADD COLUMN teacher_marking TEXT");
+  if (!columns.some((c) => c.name === "calibration_review")) instance.exec("ALTER TABLE ia_explorations ADD COLUMN calibration_review TEXT");
 }
 
 function migrateQuestionsForDp(instance: Database.Database): void {
@@ -436,6 +457,183 @@ function migrateAssessmentsReportInstructions(instance: Database.Database): void
 }
 
 /**
+ * assessments gained unit: the unit of work a task belongs to, so a student's
+ * learning-target mastery can be read one unit at a time. Optional: when it is
+ * empty the unit is read from the class plan by the assessment's date. A plain
+ * ADD COLUMN, so every existing assessment keeps working. Idempotent.
+ */
+function migrateAssessmentsUnit(instance: Database.Database): void {
+  const columns = instance.prepare("PRAGMA table_info(assessments)").all() as { name: string }[];
+  if (columns.length === 0 || columns.some((c) => c.name === "unit")) return;
+  instance.exec("ALTER TABLE assessments ADD COLUMN unit TEXT");
+}
+
+/**
+ * Prior-knowledge learning targets. Each skill tag gains the fixed target it was
+ * matched to (`target`: a target id, "other" for a real slip with no target yet,
+ * "topic" for a slip that is topic knowledge, NULL for not matched yet) and the
+ * suggestion it is waiting on. The quote stays as the note behind every tag.
+ * Suggestions are the teacher's queue for slips the list does not cover; once
+ * approved they become custom targets that sit beside the fixed list.
+ * Plain ADD COLUMNs and CREATE IF NOT EXISTS, so existing data is untouched. Idempotent.
+ */
+function migrateSkillTargets(instance: Database.Database): void {
+  const columns = instance.prepare("PRAGMA table_info(question_skill_tags)").all() as {
+    name: string;
+  }[];
+  if (columns.length > 0) {
+    if (!columns.some((c) => c.name === "target")) {
+      instance.exec("ALTER TABLE question_skill_tags ADD COLUMN target TEXT");
+    }
+    if (!columns.some((c) => c.name === "suggestion_id")) {
+      instance.exec("ALTER TABLE question_skill_tags ADD COLUMN suggestion_id INTEGER");
+    }
+  }
+  instance.exec(`
+    CREATE TABLE IF NOT EXISTS custom_skill_targets (
+      id TEXT PRIMARY KEY,
+      skill TEXT NOT NULL,
+      statement TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE TABLE IF NOT EXISTS target_suggestions (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      skill TEXT NOT NULL,
+      statement TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'approved', 'merged', 'rejected')),
+      target_id TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+  `);
+}
+
+/**
+ * The fixed learning-target library (lib/learning-targets/library.ts), applied
+ * on every start so the database always matches it:
+ *  - learning_targets gains code / course / unit / status ('library' | 'proposed');
+ *  - each library target is inserted, or its wording and unit brought up to date
+ *    (matched by code, so a reworded target keeps its questions);
+ *  - any question still on one of its older wordings moves to it, the old wording
+ *    becomes an alias (so the same text on a future paper lands here), and the old
+ *    row goes; questions on a several-skills target are moved one by one;
+ *  - old wordings no question uses are removed.
+ * Anything else stays as 'proposed' for the teacher to approve or merge.
+ */
+function migrateLearningTargetLibrary(instance: Database.Database): void {
+  const columns = instance.prepare("PRAGMA table_info(learning_targets)").all() as { name: string }[];
+  if (columns.length === 0) return;
+  const has = (name: string) => columns.some((c) => c.name === name);
+  if (!has("code")) instance.exec("ALTER TABLE learning_targets ADD COLUMN code TEXT");
+  if (!has("course")) instance.exec("ALTER TABLE learning_targets ADD COLUMN course TEXT");
+  if (!has("unit")) instance.exec("ALTER TABLE learning_targets ADD COLUMN unit TEXT");
+  if (!has("status")) {
+    instance.exec("ALTER TABLE learning_targets ADD COLUMN status TEXT NOT NULL DEFAULT 'proposed'");
+  }
+  instance.exec(`
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_learning_targets_code ON learning_targets (code) WHERE code IS NOT NULL;
+    CREATE TABLE IF NOT EXISTS learning_target_aliases (
+      grade INTEGER NOT NULL,
+      name TEXT NOT NULL,
+      target_id INTEGER NOT NULL REFERENCES learning_targets(id) ON DELETE CASCADE,
+      PRIMARY KEY (grade, name)
+    );
+  `);
+
+  type Row = { id: number; code: string | null };
+  const byCode = instance.prepare("SELECT id, code FROM learning_targets WHERE code = ?");
+  const byName = instance.prepare("SELECT id, code FROM learning_targets WHERE grade = ? AND name = ?");
+  const repoint = instance.prepare("UPDATE questions SET learning_target_id = ? WHERE learning_target_id = ?");
+  const used = instance.prepare("SELECT COUNT(*) AS n FROM questions WHERE learning_target_id = ?");
+  const drop = instance.prepare("DELETE FROM learning_targets WHERE id = ?");
+  const alias = instance.prepare(
+    "INSERT INTO learning_target_aliases (grade, name, target_id) VALUES (?, ?, ?) " +
+      "ON CONFLICT (grade, name) DO UPDATE SET target_id = excluded.target_id"
+  );
+  const dropAliasesOf = instance.prepare("DELETE FROM learning_target_aliases WHERE target_id = ?");
+
+  /** Moves everything on `oldId` to `newId` and removes the old row. */
+  const absorb = (oldId: number, newId: number) => {
+    if (oldId === newId) return;
+    repoint.run(newId, oldId);
+    instance.prepare("UPDATE learning_target_aliases SET target_id = ? WHERE target_id = ?").run(newId, oldId);
+    drop.run(oldId);
+  };
+
+  // The built-in list is one teacher's own library. Another teacher's copy starts
+  // empty and grows from her own papers.
+  if (!builtInLibraryApplies(instance)) return;
+
+  instance.transaction(() => {
+    const idOf = new Map<string, number>();
+    for (const t of TARGET_LIBRARY) {
+      let row = byCode.get(t.code) as Row | undefined;
+      const sameName = byName.get(t.grade, t.statement) as Row | undefined;
+      if (!row && sameName && !sameName.code) {
+        // An old row already has exactly the library wording: adopt it.
+        instance.prepare("UPDATE learning_targets SET code = ? WHERE id = ?").run(t.code, sameName.id);
+        row = { id: sameName.id, code: t.code };
+      } else if (row && sameName && sameName.id !== row.id && !sameName.code) {
+        // The new wording is taken by an uncoded row: fold it in before renaming.
+        absorb(sameName.id, row.id);
+      }
+      if (!row) {
+        const result = instance
+          .prepare(
+            "INSERT INTO learning_targets (grade, name, code, course, unit, status) VALUES (?, ?, ?, ?, ?, 'library')"
+          )
+          .run(t.grade, t.statement, t.code, t.course, t.unit);
+        row = { id: Number(result.lastInsertRowid), code: t.code };
+      }
+      instance
+        .prepare(
+          "UPDATE learning_targets SET grade = ?, name = ?, course = ?, unit = ?, status = 'library' WHERE id = ?"
+        )
+        .run(t.grade, t.statement, t.course, t.unit, row.id);
+      idOf.set(t.code, row.id);
+    }
+
+    // Questions on an old several-skills target, one by one.
+    for (const o of QUESTION_OVERRIDES) {
+      const to = idOf.get(o.code);
+      if (!to) continue;
+      instance
+        .prepare(
+          `UPDATE questions SET learning_target_id = ?
+           WHERE number = ? AND assessment_id IN (SELECT id FROM assessments WHERE title = ?)
+             AND learning_target_id IN (SELECT id FROM learning_targets WHERE code IS NULL)`
+        )
+        .run(to, o.number, o.assessment);
+    }
+    for (const s of SPLIT_TARGETS) {
+      const row = byName.get(s.grade, s.name) as Row | undefined;
+      if (row && !row.code && (used.get(row.id) as { n: number }).n === 0) {
+        dropAliasesOf.run(row.id);
+        drop.run(row.id);
+      }
+    }
+
+    // Older wordings: move their questions, keep the wording as an alias.
+    for (const t of TARGET_LIBRARY) {
+      const to = idOf.get(t.code)!;
+      for (const name of t.replaces) {
+        if (name === t.statement) continue;
+        const row = byName.get(t.grade, name) as Row | undefined;
+        if (row && !row.code) absorb(row.id, to);
+        alias.run(t.grade, name, to);
+      }
+    }
+
+    for (const r of RETIRED_TARGETS) {
+      const row = byName.get(r.grade, r.name) as Row | undefined;
+      if (row && !row.code && (used.get(row.id) as { n: number }).n === 0) {
+        dropAliasesOf.run(row.id);
+        drop.run(row.id);
+      }
+    }
+  })();
+}
+
+/**
  * Lines the student crossed out are taken out of the answer when a paper is
  * transcribed; this does the same, once, for papers transcribed before that. The
  * text stays on record, struck through, and the teacher can put any line back.
@@ -468,6 +666,85 @@ function migrateOmitCrossedOut(instance: Database.Database, KEY: string): void {
   })();
 }
 
+/**
+ * Once: papers whose criterion level was already saved or approved before that
+ * started confirming the rubric ticks behind it get the same treatment, so the
+ * statements she signed off stop showing as the tool's judgement.
+ */
+function migrateConfirmTicksOnSavedLevels(instance: Database.Database): void {
+  const KEY = "migration:confirm-ticks-on-saved-levels";
+  if (instance.prepare("SELECT 1 FROM app_settings WHERE key = ?").get(KEY)) return;
+  instance.transaction(() => {
+    instance.exec(`
+      UPDATE descriptor_checks SET met_final = met_proposed
+       WHERE met_final IS NULL AND met_proposed IS NOT NULL
+         AND EXISTS (
+           SELECT 1 FROM rubric_descriptors d JOIN criterion_levels cl
+             ON cl.criterion = d.criterion AND cl.submission_id = descriptor_checks.submission_id
+            WHERE d.id = descriptor_checks.descriptor_id AND cl.level_final IS NOT NULL
+         )
+    `);
+    instance.prepare("INSERT INTO app_settings (key, value) VALUES (?, 'done')").run(KEY);
+  })();
+}
+
+/**
+ * The extra files of a student's submission: a project often comes as a Word
+ * report plus a spreadsheet, or several PDFs. A PDF's pages are added to the
+ * submission's page images (first_page..first_page+page_count-1); a Word file or
+ * spreadsheet is kept as text, with roster names taken out.
+ */
+function migrateSubmissionDocuments(instance: Database.Database): void {
+  instance.exec(`
+    CREATE TABLE IF NOT EXISTS submission_documents (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      submission_id INTEGER NOT NULL REFERENCES submissions(id) ON DELETE CASCADE,
+      original_name TEXT NOT NULL,
+      file_path TEXT NOT NULL,
+      kind TEXT NOT NULL CHECK (kind IN ('pdf', 'docx', 'sheet', 'html', 'image')),
+      text TEXT NOT NULL DEFAULT '',
+      first_page INTEGER,
+      page_count INTEGER,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_submission_documents_submission ON submission_documents (submission_id);
+  `);
+}
+
+/**
+ * A submission's files can be a web page downloaded from Toddle, or a picture. The kind is
+ * checked by a CHECK constraint, which SQLite cannot change in place, so a table
+ * made before HTML and pictures were allowed is rebuilt with every row kept. Idempotent.
+ */
+export function migrateSubmissionDocumentsForHtml(instance: Database.Database): void {
+  const row = instance
+    .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'submission_documents'")
+    .get() as { sql: string } | undefined;
+  if (!row || row.sql.includes("'image'")) return;
+  instance.transaction(() => {
+    instance.exec(`
+      CREATE TABLE submission_documents_new (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        submission_id INTEGER NOT NULL REFERENCES submissions(id) ON DELETE CASCADE,
+        original_name TEXT NOT NULL,
+        file_path TEXT NOT NULL,
+        kind TEXT NOT NULL CHECK (kind IN ('pdf', 'docx', 'sheet', 'html', 'image')),
+        text TEXT NOT NULL DEFAULT '',
+        first_page INTEGER,
+        page_count INTEGER,
+        created_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+      INSERT INTO submission_documents_new
+        (id, submission_id, original_name, file_path, kind, text, first_page, page_count, created_at)
+        SELECT id, submission_id, original_name, file_path, kind, text, first_page, page_count, created_at
+          FROM submission_documents;
+      DROP TABLE submission_documents;
+      ALTER TABLE submission_documents_new RENAME TO submission_documents;
+      CREATE INDEX IF NOT EXISTS idx_submission_documents_submission ON submission_documents (submission_id);
+    `);
+  })();
+}
+
 function migrateForFinancialMath(instance: Database.Database): void {
   const has = (table: string, column: string) =>
     (instance.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).some(
@@ -484,12 +761,56 @@ function migrateForFinancialMath(instance: Database.Database): void {
   }
 }
 
-function initDb(): Database.Database {
-  if (!fs.existsSync(path.dirname(DB_PATH))) {
-    fs.mkdirSync(path.dirname(DB_PATH), { recursive: true });
+/** A class's subject, for the subject profiles. NULL on every existing class: nothing changes for them. */
+function migrateClassesSubject(instance: Database.Database): void {
+  const columns = instance.prepare("PRAGMA table_info(classes)").all() as { name: string }[];
+  if (columns.length === 0 || columns.some((c) => c.name === "subject")) return;
+  instance.exec("ALTER TABLE classes ADD COLUMN subject TEXT");
+}
+
+/**
+ * Whether reports for a class carry an "Ask AI for practice" prompt: 'on', 'off',
+ * or NULL for the subject's default (on for mathematics, as before; off otherwise).
+ */
+function migrateClassesPracticePrompt(instance: Database.Database): void {
+  const columns = instance.prepare("PRAGMA table_info(classes)").all() as { name: string }[];
+  if (columns.length === 0 || columns.some((c) => c.name === "practice_prompt")) return;
+  instance.exec("ALTER TABLE classes ADD COLUMN practice_prompt TEXT");
+}
+
+/** A Diploma class's own marking rules; NULL = the starting text for its subject (lib/profiles/dp-rules.ts). */
+function migrateClassesDpRules(instance: Database.Database): void {
+  const columns = instance.prepare("PRAGMA table_info(classes)").all() as { name: string }[];
+  if (columns.length === 0 || columns.some((c) => c.name === "dp_rules")) return;
+  instance.exec("ALTER TABLE classes ADD COLUMN dp_rules TEXT");
+}
+
+/**
+ * What the teacher's solution is to the grader: 'key' (the answer key, as always;
+ * NULL means the same) or 'exemplar' (one good answer, not the only one).
+ */
+function migrateAssessmentsSolutionRole(instance: Database.Database): void {
+  const columns = instance.prepare("PRAGMA table_info(assessments)").all() as { name: string }[];
+  if (columns.length === 0 || columns.some((c) => c.name === "solution_role")) return;
+  instance.exec("ALTER TABLE assessments ADD COLUMN solution_role TEXT");
+}
+
+/**
+ * assessments gained a_by_descriptors: Criterion A judged against descriptors
+ * instead of points. Defaults to 0, so every existing assessment marks as before.
+ */
+function migrateAssessmentsAByDescriptors(instance: Database.Database): void {
+  const columns = instance.prepare("PRAGMA table_info(assessments)").all() as { name: string }[];
+  if (columns.length === 0 || columns.some((c) => c.name === "a_by_descriptors")) return;
+  instance.exec("ALTER TABLE assessments ADD COLUMN a_by_descriptors INTEGER NOT NULL DEFAULT 0");
+}
+
+function initDb(file: string): Database.Database {
+  if (!fs.existsSync(path.dirname(file))) {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
   }
 
-  const instance = new Database(DB_PATH);
+  const instance = new Database(file);
   instance.pragma("journal_mode = WAL");
   instance.pragma("foreign_keys = ON");
 
@@ -511,6 +832,7 @@ function initDb(): Database.Database {
   migrateQuestionsForDp(instance);
   migrateSubmissionsForErrorScan(instance);
   migrateSubmissionsForSkillScan(instance);
+  migrateIaExplorationsForCalibration(instance);
   migrateAssessmentsForClassScope(instance);
   migrateAssessmentFilePaths(instance);
   migrateSheetMarksForKeptComparison(instance);
@@ -520,19 +842,42 @@ function initDb(): Database.Database {
   migrateExternalDataPeriod(instance);
   migrateAssessmentsNoNameMask(instance);
   migrateAssessmentsReportInstructions(instance);
+  migrateAssessmentsUnit(instance);
+  migrateSkillTargets(instance);
+  migrateLearningTargetLibrary(instance);
+  migrateConfirmTicksOnSavedLevels(instance);
+  migrateSubmissionDocuments(instance);
+  migrateSubmissionDocumentsForHtml(instance);
   migrateOmitCrossedOut(instance, "migration:omit-crossed-out");
   migrateOmitCrossedOut(instance, "migration:omit-crossed-out-after-part-label");
+  migrateClassesSubject(instance);
+  migrateClassesPracticePrompt(instance);
+  migrateClassesDpRules(instance);
+  migrateAssessmentsAByDescriptors(instance);
+  migrateAssessmentsSolutionRole(instance);
   instance.pragma("foreign_keys = ON");
 
+  if (file === PREVIEW_DB) offsetIds(instance);
   seedStyleExamples(instance);
 
   return instance;
 }
 
-/** Returns the singleton SQLite connection, creating the file + schema on first call. */
+let openPath: string | undefined;
+
+/**
+ * Returns the SQLite connection, creating the file + schema on first call. When
+ * the preview is switched on or off it closes the one open and opens the other.
+ */
 export function getDb(): Database.Database {
+  const want = currentDbPath();
+  if (db && openPath !== want) {
+    db.close();
+    db = undefined;
+  }
   if (!db) {
-    db = initDb();
+    db = initDb(want);
+    openPath = want;
   }
   return db;
 }

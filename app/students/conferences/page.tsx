@@ -1,11 +1,5 @@
 import Link from "next/link";
-import {
-  getClass,
-  getConferenceSession,
-  getStudent,
-  listConferenceMeetings,
-  listConferenceSessions,
-} from "@/lib/db/queries";
+import { getClass, getConferenceSession, listConferenceMeetings, listConferenceSessions, getStudentShown } from "@/lib/db/queries";
 import { Breadcrumb } from "@/app/_components/Breadcrumb";
 import { ScheduleEditor } from "./_components/ScheduleEditor";
 import { RunningOrder, type MeetingRow } from "./_components/RunningOrder";
@@ -45,7 +39,7 @@ export default async function ConferencesPage({
 
   const meetings: MeetingRow[] = session
     ? listConferenceMeetings(session.id).map((m) => {
-        const student = m.student_id ? getStudent(m.student_id) : undefined;
+        const student = m.student_id ? getStudentShown(m.student_id) : undefined;
         return {
           id: m.id,
           studentId: student?.id ?? null,

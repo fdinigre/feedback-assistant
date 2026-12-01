@@ -1,5 +1,5 @@
 import type { AreaBullet, Recurrence, UnattemptedSignal } from "@/lib/students/patterns";
-import type { MasteryRow } from "@/lib/students/mastery";
+import type { UnitMastery } from "@/lib/students/mastery";
 import { MasteryList } from "./MasteryList";
 import { AiDigestPanel } from "./AiDigestPanel";
 import type { StudentInsights } from "@/lib/students/insights";
@@ -61,7 +61,7 @@ export function TaskDetail({
   bullets,
   recurrences,
   unattempted,
-  mastery,
+  masteryByUnit,
   studentId,
   studentName,
   pseudonym,
@@ -70,7 +70,7 @@ export function TaskDetail({
   bullets: AreaBullet[];
   recurrences: Recurrence[];
   unattempted: UnattemptedSignal;
-  mastery: MasteryRow[];
+  masteryByUnit: UnitMastery[];
   studentId: number;
   studentName: string;
   pseudonym: string;
@@ -87,7 +87,10 @@ export function TaskDetail({
             {recurrences.map((r) => (
               <li key={r.text} className="rounded-lg border border-slate-200 bg-white p-4">
                 <div className="flex items-baseline justify-between gap-3">
-                  <p className="text-[15px] font-medium">{r.text}</p>
+                  <div>
+                    <p className="text-[15px] font-medium">{r.text}</p>
+                    <p className="text-xs text-slate-500">{r.unit ?? "No unit set"}</p>
+                  </div>
                   <span className="shrink-0 rounded bg-amber-100 px-2 py-0.5 text-xs font-semibold text-amber-800">
                     {r.occurrences} tasks
                   </span>
@@ -145,11 +148,28 @@ export function TaskDetail({
         <summary className="cursor-pointer text-sm font-semibold uppercase tracking-wide text-slate-600">
           Learning-target mastery
           <span className="ml-2 font-normal normal-case tracking-normal text-slate-500">
-            {mastery.length} target{mastery.length === 1 ? "" : "s"}
+            {masteryByUnit.length} unit{masteryByUnit.length === 1 ? "" : "s"}
           </span>
         </summary>
-        <div className="mt-3">
-          <MasteryList rows={mastery} />
+        <div className="mt-3 space-y-6">
+          {masteryByUnit.length === 0 ? (
+            <MasteryList rows={[]} />
+          ) : (
+            masteryByUnit.map((group) => (
+              <div key={group.unit ?? "none"}>
+                <h4 className="text-base font-semibold text-slate-900">
+                  {group.unit ?? "Not on the target list yet"}
+                  <span className="ml-2 text-xs font-normal text-slate-500">
+                    {group.rows.length} target{group.rows.length === 1 ? "" : "s"} ·{" "}
+                    {group.assessmentTitles.join(", ")}
+                  </span>
+                </h4>
+                <div className="mt-2">
+                  <MasteryList rows={group.rows} />
+                </div>
+              </div>
+            ))
+          )}
         </div>
       </details>
     </div>

@@ -1,7 +1,9 @@
 import "server-only";
+import { COURSES, TARGET_LIBRARY, courseCodePrefix } from "@/lib/learning-targets/library";
 import { parseIaCriterionNotes, serializeIaCriterionNotes, type IaCriterionNotes } from "@/lib/ia/criterion-notes";
 
 import { getDb } from "@/lib/db";
+import type { PaperAnnotation } from "@/lib/annotate/annotated-paper";
 import type {
   AiRequestRow,
   AssessmentRow,
@@ -56,6 +58,12 @@ import type {
   TranscriptQuestion,
   TranscriptRow,
   WorkedSolutionRow,
+  ProjectChecks,
+  ProjectReading,
+  ProjectWorkRow,
+  ClassPersonasRow,
+  Persona,
+  StudentClientRow,
 } from "@/lib/types";
 
 // ---------------------------------------------------------------------------
@@ -71,13 +79,14 @@ type RawExternalDataRow = Omit<ExternalDataRow, "data"> & { data: string };
 type RawLearningTargetRow = LearningTargetRow;
 type RawAssessmentRow = Omit<
   AssessmentRow,
-  "criteria" | "name_mask" | "name_masks" | "boundaries" | "cover_targets" | "no_name_mask"
+  "criteria" | "name_mask" | "name_masks" | "boundaries" | "cover_targets" | "no_name_mask" | "a_by_descriptors"
 > & {
   criteria: string;
   name_mask: string | null; // stores JSON: legacy single NameMask OR a NameMask[]
   boundaries: string | null;
   cover_targets: string | null;
   no_name_mask: number;
+  a_by_descriptors: number;
 };
 
 /**
@@ -151,6 +160,7 @@ function mapAssessment(row: RawAssessmentRow): AssessmentRow {
     boundaries: row.boundaries ? (JSON.parse(row.boundaries) as GradeBoundary[]) : null,
     cover_targets: row.cover_targets ? (JSON.parse(row.cover_targets) as string[]) : null,
     no_name_mask: row.no_name_mask === 1,
+    a_by_descriptors: row.a_by_descriptors === 1,
   };
 }
 
@@ -232,10 +242,11 @@ export function insertClass(input: {
   programme?: Programme;
   dp_year?: 1 | 2 | null;
   course?: Course | null;
+  subject?: string | null;
 }): ClassRow {
   const result = getDb()
     .prepare(
-      "INSERT INTO classes (name, grade, programme, dp_year, course) VALUES (@name, @grade, @programme, @dp_year, @course)"
+      "INSERT INTO classes (name, grade, programme, dp_year, course, subject) VALUES (@name, @grade, @programme, @dp_year, @course, @subject)"
     )
     .run({
       name: input.name,
@@ -243,6 +254,7 @@ export function insertClass(input: {
       programme: input.programme ?? "MYP",
       dp_year: input.dp_year ?? null,
       course: input.course ?? null,
+      subject: input.subject ?? null,
     });
   return getClass(result.lastInsertRowid as number)!;
 }
@@ -255,6 +267,7 @@ export function updateClass(
     programme: Programme;
     dp_year: 1 | 2 | null;
     course: Course | null;
+    subject: string | null;
   }>
 ): ClassRow | undefined {
   const current = getClass(id);
@@ -262,7 +275,7 @@ export function updateClass(
   const next = { ...current, ...patch };
   getDb()
     .prepare(
-      "UPDATE classes SET name = @name, grade = @grade, programme = @programme, dp_year = @dp_year, course = @course WHERE id = @id"
+      "UPDATE classes SET name = @name, grade = @grade, programme = @programme, dp_year = @dp_year, course = @course, subject = @subject WHERE id = @id"
     )
     .run({
       id,
@@ -271,8 +284,31 @@ export function updateClass(
       programme: next.programme,
       dp_year: next.dp_year,
       course: next.course,
+      subject: next.subject ?? null,
     });
   return getClass(id);
+}
+
+/** Turns the "Ask AI for practice" prompt on or off for a class's reports. */
+export function setClassPracticePrompt(id: number, on: boolean): void {
+  getDb().prepare("UPDATE classes SET practice_prompt = ? WHERE id = ?").run(on ? "on" : "off", id);
+}
+
+/** A Diploma class's marking rules; null goes back to the starting text for its subject. */
+export function setClassDpRules(id: number, rules: string | null): void {
+  getDb().prepare("UPDATE classes SET dp_rules = ? WHERE id = ?").run(rules, id);
+}
+
+/** Whether the teacher's solution for this assessment is an exemplar (one good answer) rather than the answer key. */
+export function solutionIsExemplar(assessmentId: number): boolean {
+  const row = getDb().prepare("SELECT solution_role FROM assessments WHERE id = ?").get(assessmentId) as
+    | { solution_role: string | null }
+    | undefined;
+  return row?.solution_role === "exemplar";
+}
+
+export function setSolutionRole(assessmentId: number, role: "key" | "exemplar"): void {
+  getDb().prepare("UPDATE assessments SET solution_role = ? WHERE id = ?").run(role, assessmentId);
 }
 
 export function deleteClass(id: number): void {
@@ -327,6 +363,8 @@ export function deleteClassCascade(id: number): void {
         .prepare("SELECT id FROM submissions WHERE student_id = ?")
         .all(sid) as { id: number }[];
       for (const sub of subs) {
+        db.prepare("DELETE FROM project_work WHERE submission_id = ?").run(sub.id);
+        db.prepare("DELETE FROM submission_documents WHERE submission_id = ?").run(sub.id);
         db.prepare("DELETE FROM transcripts WHERE submission_id = ?").run(sub.id);
         db.prepare("DELETE FROM gradings WHERE submission_id = ?").run(sub.id);
         db.prepare("DELETE FROM criterion_levels WHERE submission_id = ?").run(sub.id);
@@ -360,6 +398,10 @@ export function deleteClassCascade(id: number): void {
     db.prepare(
       "DELETE FROM student_aliases WHERE student_id IN (SELECT id FROM students WHERE class_id = ?)"
     ).run(classId);
+    db.prepare(
+      "DELETE FROM student_clients WHERE student_id IN (SELECT id FROM students WHERE class_id = ?)"
+    ).run(classId);
+    db.prepare("DELETE FROM class_personas WHERE class_id = ?").run(classId);
     db.prepare("DELETE FROM students WHERE class_id = ?").run(classId);
     db.prepare("DELETE FROM classes WHERE id = ?").run(classId);
   });
@@ -385,6 +427,8 @@ function deleteAssessmentRows(assessmentId: number): void {
   for (const sub of subs) {
     db.prepare("DELETE FROM sheet_marks WHERE submission_id = ?").run(sub.id);
     db.prepare("DELETE FROM descriptor_checks WHERE submission_id = ?").run(sub.id);
+    db.prepare("DELETE FROM project_work WHERE submission_id = ?").run(sub.id);
+    db.prepare("DELETE FROM submission_documents WHERE submission_id = ?").run(sub.id);
     db.prepare("DELETE FROM transcripts WHERE submission_id = ?").run(sub.id);
     db.prepare("DELETE FROM gradings WHERE submission_id = ?").run(sub.id);
     db.prepare("DELETE FROM criterion_levels WHERE submission_id = ?").run(sub.id);
@@ -542,6 +586,37 @@ export function getStudent(id: number): StudentRow | undefined {
   return row ? mapStudent(row) : undefined;
 }
 
+// Names hidden on screen — for showing the app to a colleague
+// ---------------------------------------------------------------------------
+// A switch in Settings swaps each student's name for their code wherever a
+// SCREEN shows it. It is deliberately a second pair of functions and not a
+// change to listStudents/getStudent: the name checks that guard what is sent to
+// the AI, the matching of uploaded files to students, and the exports all need
+// the real names, and go on using the functions above.
+
+export const HIDE_NAMES_SETTING = "hide_names";
+
+/** Whether screens show student codes in place of names. */
+export function namesHidden(): boolean {
+  return getAppSetting(HIDE_NAMES_SETTING) === "on";
+}
+
+/** The student as a screen should show them: the code for a name while names are hidden. */
+export function shownStudent<T extends { name: string; pseudonym: string }>(student: T): T {
+  return namesHidden() ? { ...student, name: student.pseudonym } : student;
+}
+
+/** listStudents, for showing on screen. Never use for matching, guarding or exporting. */
+export function listStudentsShown(classId?: number): StudentRow[] {
+  return listStudents(classId).map(shownStudent);
+}
+
+/** getStudent, for showing on screen. Never use for matching, guarding or exporting. */
+export function getStudentShown(id: number): StudentRow | undefined {
+  const student = getStudent(id);
+  return student ? shownStudent(student) : undefined;
+}
+
 export function getStudentByPseudonym(pseudonym: string): StudentRow | undefined {
   const row = getDb().prepare("SELECT * FROM students WHERE pseudonym = ?").get(pseudonym) as
     | RawStudentRow
@@ -588,6 +663,8 @@ export function deleteStudent(id: number): void {
       .prepare("SELECT id FROM submissions WHERE student_id = ?")
       .all(studentId) as { id: number }[];
     for (const sub of subs) {
+      db.prepare("DELETE FROM project_work WHERE submission_id = ?").run(sub.id);
+      db.prepare("DELETE FROM submission_documents WHERE submission_id = ?").run(sub.id);
       db.prepare("DELETE FROM transcripts WHERE submission_id = ?").run(sub.id);
       db.prepare("DELETE FROM gradings WHERE submission_id = ?").run(sub.id);
       db.prepare("DELETE FROM criterion_levels WHERE submission_id = ?").run(sub.id);
@@ -608,6 +685,7 @@ export function deleteStudent(id: number): void {
     db.prepare("DELETE FROM ia_explorations WHERE student_id = ?").run(studentId);
 
     db.prepare("DELETE FROM student_aliases WHERE student_id = ?").run(studentId);
+    db.prepare("DELETE FROM student_clients WHERE student_id = ?").run(studentId);
     db.prepare("DELETE FROM students WHERE id = ?").run(studentId);
   });
   run(id);
@@ -715,15 +793,30 @@ export function upsertExternalData(input: {
 // learning_targets — shared catalog per grade
 // ---------------------------------------------------------------------------
 
+/** Position on the library list, so targets come in teaching order: unit by unit, 9.EM.2 before 9.EM.10. */
+const LIBRARY_INDEX = new Map(TARGET_LIBRARY.map((t, i) => [t.code, i]));
+
+/** Library targets in list order, then ones approved since (by code), then any waiting for approval. */
+function sortTargets(rows: LearningTargetRow[]): LearningTargetRow[] {
+  const rank = (t: LearningTargetRow) =>
+    t.status !== "library" ? 2e6 : t.code && LIBRARY_INDEX.has(t.code) ? LIBRARY_INDEX.get(t.code)! : 1e6;
+  return [...rows].sort(
+    (a, b) =>
+      rank(a) - rank(b) ||
+      String(a.course).localeCompare(String(b.course)) ||
+      String(a.unit).localeCompare(String(b.unit)) ||
+      String(a.code).localeCompare(String(b.code), undefined, { numeric: true }) ||
+      a.name.localeCompare(b.name)
+  );
+}
+
 export function listLearningTargets(grade?: Grade): LearningTargetRow[] {
   if (grade !== undefined) {
-    return getDb()
-      .prepare("SELECT * FROM learning_targets WHERE grade = ? ORDER BY name")
-      .all(grade) as RawLearningTargetRow[];
+    return sortTargets(
+      getDb().prepare("SELECT * FROM learning_targets WHERE grade = ?").all(grade) as RawLearningTargetRow[]
+    );
   }
-  return getDb()
-    .prepare("SELECT * FROM learning_targets ORDER BY grade, name")
-    .all() as RawLearningTargetRow[];
+  return sortTargets(getDb().prepare("SELECT * FROM learning_targets").all() as RawLearningTargetRow[]);
 }
 
 export function getLearningTarget(id: number): LearningTargetRow | undefined {
@@ -732,20 +825,223 @@ export function getLearningTarget(id: number): LearningTargetRow | undefined {
     | undefined;
 }
 
-export function insertLearningTarget(input: { grade: Grade; name: string }): LearningTargetRow {
+export function getLearningTargetByCode(code: string): LearningTargetRow | undefined {
+  return getDb().prepare("SELECT * FROM learning_targets WHERE code = ?").get(code.trim()) as
+    | RawLearningTargetRow
+    | undefined;
+}
+
+export function insertLearningTarget(input: {
+  grade: Grade;
+  name: string;
+  course?: string | null;
+  unit?: string | null;
+}): LearningTargetRow {
   const result = getDb()
-    .prepare("INSERT INTO learning_targets (grade, name) VALUES (@grade, @name)")
-    .run(input);
+    .prepare(
+      "INSERT INTO learning_targets (grade, name, course, unit, status) VALUES (@grade, @name, @course, @unit, 'proposed')"
+    )
+    .run({ grade: input.grade, name: input.name, course: input.course ?? null, unit: input.unit ?? null });
   return getLearningTarget(result.lastInsertRowid as number)!;
 }
 
-/** Returns the existing target for (grade, name) or creates it — the catalog is shared/reusable. */
-export function findOrCreateLearningTarget(input: { grade: Grade; name: string }): LearningTargetRow {
+/**
+ * The target for a wording, in this order: a library code ("9.EM.3"), the exact
+ * wording, an older wording kept as an alias. Anything else is new wording and
+ * is added as 'proposed', waiting on the library page to be approved or merged.
+ */
+export function findOrCreateLearningTarget(input: {
+  grade: Grade;
+  name: string;
+  /** For a new target: the course and unit the paper says it belongs to, kept for the review. */
+  course?: string | null;
+  unit?: string | null;
+}): LearningTargetRow {
+  const name = input.name.trim();
+  const byCode = getLearningTargetByCode(name);
+  if (byCode) return byCode;
   const existing = getDb()
     .prepare("SELECT * FROM learning_targets WHERE grade = ? AND name = ?")
-    .get(input.grade, input.name) as RawLearningTargetRow | undefined;
+    .get(input.grade, name) as RawLearningTargetRow | undefined;
   if (existing) return existing;
-  return insertLearningTarget(input);
+  const aliased = getDb()
+    .prepare(
+      `SELECT lt.* FROM learning_target_aliases a JOIN learning_targets lt ON lt.id = a.target_id
+       WHERE a.grade = ? AND a.name = ?`
+    )
+    .get(input.grade, name) as RawLearningTargetRow | undefined;
+  if (aliased) return aliased;
+  return insertLearningTarget({ grade: input.grade, name, course: input.course, unit: input.unit });
+}
+
+export type LearningTargetUsage = LearningTargetRow & { questions: number; assessments: string[] };
+
+/** Every target with how many questions use it and on which papers, for the library page. */
+export function listLearningTargetUsage(): LearningTargetUsage[] {
+  const rows = listLearningTargets();
+  const usage = getDb()
+    .prepare(
+      `SELECT q.learning_target_id AS id, COUNT(*) AS n, GROUP_CONCAT(DISTINCT a.title) AS titles
+       FROM questions q JOIN assessments a ON a.id = q.assessment_id
+       WHERE q.learning_target_id IS NOT NULL GROUP BY q.learning_target_id`
+    )
+    .all() as { id: number; n: number; titles: string | null }[];
+  const byId = new Map(usage.map((u) => [u.id, u]));
+  return rows.map((r) => ({
+    ...r,
+    questions: byId.get(r.id)?.n ?? 0,
+    assessments: byId.get(r.id)?.titles?.split(",") ?? [],
+  }));
+}
+
+/** Older wordings remembered for each target (target id -> wordings). */
+export function listLearningTargetAliases(): Map<number, string[]> {
+  const rows = getDb()
+    .prepare("SELECT target_id, name FROM learning_target_aliases ORDER BY name")
+    .all() as { target_id: number; name: string }[];
+  const out = new Map<number, string[]>();
+  for (const r of rows) out.set(r.target_id, [...(out.get(r.target_id) ?? []), r.name]);
+  return out;
+}
+
+const UNIT_STOPWORDS = new Set(["and", "of", "the", "in", "to", "with"]);
+
+/**
+ * A readable code for a new library target: course, unit, number ("9.ST.14").
+ * A unit already on the list keeps its letters; a new unit gets letters from its
+ * name ("Unit 5 Probability" -> PR, "Unit 6 Linear and Quadratic Functions" ->
+ * LQF), made unique if another unit already uses them.
+ */
+export function nextLearningTargetCode(course: string, unit: string): string {
+  const db = getDb();
+  // A course already on the list keeps the prefix its targets have; a new one gets
+  // its own, different from every other course's.
+  const coded = db
+    .prepare("SELECT DISTINCT course, code FROM learning_targets WHERE status = 'library' AND code IS NOT NULL")
+    .all() as { course: string | null; code: string }[];
+  const prefixOf = (code: string) => code.split(".")[0];
+  const own = coded.find((r) => r.course === course && r.code.split(".").length >= 3);
+  const prefix = COURSES.some((c) => c.key === course)
+    ? courseCodePrefix(course)
+    : own
+      ? prefixOf(own.code)
+      : courseCodePrefix(course, coded.filter((r) => r.course !== course).map((r) => prefixOf(r.code)));
+  const existing = db
+    .prepare("SELECT code, unit FROM learning_targets WHERE code LIKE ? AND status = 'library'")
+    .all(`${prefix}.%`) as { code: string; unit: string | null }[];
+  const lettersOf = (code: string) => code.split(".").slice(1, -1).join(".");
+  let letters = existing.find((r) => r.unit === unit)?.code;
+  let abbr = letters ? lettersOf(letters) : "";
+  if (!abbr) {
+    const words = unit
+      .replace(/^unit\s*\d+\s*[:.-]?\s*/i, "")
+      .split(/[^A-Za-z]+/)
+      .filter((w) => w && !UNIT_STOPWORDS.has(w.toLowerCase()));
+    const base =
+      words.length === 0
+        ? "U"
+        : words.length === 1
+          ? words[0].slice(0, 2).toUpperCase()
+          : words.slice(0, 3).map((w) => w[0].toUpperCase()).join("");
+    const taken = new Set(existing.filter((r) => r.unit !== unit).map((r) => lettersOf(r.code)));
+    abbr = base;
+    for (let k = 2; taken.has(abbr); k += 1) abbr = `${base}${k}`;
+  }
+  letters = `${prefix}.${abbr}.`;
+  const numbers = existing
+    .filter((r) => r.code.startsWith(letters!))
+    .map((r) => Number(r.code.slice(letters!.length)))
+    .filter(Number.isFinite);
+  return `${letters}${Math.max(0, ...numbers) + 1}`;
+}
+
+/** Adds a proposed target to the library, under a course and unit, with a readable code. */
+export function approveLearningTarget(
+  id: number,
+  input: { name: string; course: string; unit: string }
+): LearningTargetRow | null {
+  const db = getDb();
+  const target = getLearningTarget(id);
+  const name = input.name.trim();
+  const unit = input.unit.trim();
+  if (!target || target.status !== "proposed" || !name || !unit) return null;
+  db.transaction(() => {
+    const clash = db
+      .prepare("SELECT id FROM learning_targets WHERE grade = ? AND name = ? AND id != ?")
+      .get(target.grade, name, id) as { id: number } | undefined;
+    if (clash) {
+      // Same wording as a target already there: it is that target.
+      mergeLearningTarget(id, clash.id);
+      return;
+    }
+    if (name !== target.name) {
+      db.prepare(
+        "INSERT OR REPLACE INTO learning_target_aliases (grade, name, target_id) VALUES (?, ?, ?)"
+      ).run(target.grade, target.name, id);
+    }
+    const code = nextLearningTargetCode(input.course, unit);
+    db.prepare(
+      "UPDATE learning_targets SET name = ?, course = ?, unit = ?, code = ?, status = 'library' WHERE id = ?"
+    ).run(name, input.course, unit, code, id);
+  })();
+  return getLearningTarget(id) ?? null;
+}
+
+/** New targets on one assessment's questions, waiting for approval: the review on its setup page. */
+export function listProposedTargetsForAssessment(assessmentId: number): (LearningTargetRow & { questions: string[] })[] {
+  const rows = getDb()
+    .prepare(
+      `SELECT lt.*, GROUP_CONCAT(q.number, '|') AS numbers
+       FROM learning_targets lt JOIN questions q ON q.learning_target_id = lt.id
+       WHERE q.assessment_id = ? AND lt.status = 'proposed'
+       GROUP BY lt.id ORDER BY MIN(q.id)`
+    )
+    .all(assessmentId) as (RawLearningTargetRow & { numbers: string | null })[];
+  return rows.map(({ numbers, ...t }) => ({ ...t, questions: numbers ? numbers.split("|") : [] }));
+}
+
+/** Folds a proposed target into an existing one: its questions move and its wording becomes an alias. */
+export function mergeLearningTarget(id: number, intoId: number): boolean {
+  const db = getDb();
+  const target = getLearningTarget(id);
+  const into = getLearningTarget(intoId);
+  if (!target || !into || target.status !== "proposed" || id === intoId) return false;
+  db.transaction(() => {
+    db.prepare("UPDATE questions SET learning_target_id = ? WHERE learning_target_id = ?").run(intoId, id);
+    db.prepare("UPDATE learning_target_aliases SET target_id = ? WHERE target_id = ?").run(intoId, id);
+    db.prepare(
+      "INSERT OR REPLACE INTO learning_target_aliases (grade, name, target_id) VALUES (?, ?, ?)"
+    ).run(target.grade, target.name, intoId);
+    db.prepare("DELETE FROM learning_targets WHERE id = ?").run(id);
+  })();
+  return true;
+}
+
+/**
+ * Takes a target off the list. One no question uses is deleted with its older
+ * wordings. One still on a paper goes back to "Waiting for approval" (no code,
+ * no longer counted under a unit), where it can be merged or added again, so
+ * its questions are never left without a target. The built-in list's own
+ * targets are not removable: they are put back on every start.
+ */
+export function removeLearningTarget(id: number): "deleted" | "unlisted" | null {
+  const db = getDb();
+  const target = getLearningTarget(id);
+  if (!target || target.status !== "library") return null;
+  const builtIn = getAppSetting("builtin_target_library") === "on";
+  if (builtIn && target.code && TARGET_LIBRARY.some((t) => t.code === target.code)) return null;
+  const used = (
+    db.prepare("SELECT COUNT(*) AS n FROM questions WHERE learning_target_id = ?").get(id) as { n: number }
+  ).n;
+  if (used > 0) {
+    db.prepare("UPDATE learning_targets SET code = NULL, status = 'proposed' WHERE id = ?").run(id);
+    return "unlisted";
+  }
+  db.transaction(() => {
+    db.prepare("DELETE FROM learning_target_aliases WHERE target_id = ?").run(id);
+    db.prepare("DELETE FROM learning_targets WHERE id = ?").run(id);
+  })();
+  return "deleted";
 }
 
 // ---------------------------------------------------------------------------
@@ -824,8 +1120,10 @@ export function updateAssessment(
     markscheme_file: string | null;
     cover_targets: string[] | null;
     no_name_mask: boolean;
+    a_by_descriptors: boolean;
     report_instructions: string | null;
     report_instructions_mode: "add" | "replace";
+    unit: string | null;
   }>
 ): AssessmentRow | undefined {
   const current = getAssessment(id);
@@ -848,8 +1146,8 @@ export function updateAssessment(
        date = @date, name_mask = @name_mask, status = @status, programme = @programme,
        assessment_type = @assessment_type, boundaries = @boundaries, paper_file = @paper_file,
        markscheme_file = @markscheme_file, cover_targets = @cover_targets,
-       no_name_mask = @no_name_mask, report_instructions = @report_instructions,
-       report_instructions_mode = @report_instructions_mode WHERE id = @id`
+       no_name_mask = @no_name_mask, a_by_descriptors = @a_by_descriptors, report_instructions = @report_instructions,
+       report_instructions_mode = @report_instructions_mode, unit = @unit WHERE id = @id`
     )
     .run({
       id,
@@ -867,8 +1165,10 @@ export function updateAssessment(
       markscheme_file: next.markscheme_file,
       cover_targets: next.cover_targets ? JSON.stringify(next.cover_targets) : null,
       no_name_mask: next.no_name_mask ? 1 : 0,
+      a_by_descriptors: next.a_by_descriptors ? 1 : 0,
       report_instructions: next.report_instructions ?? null,
       report_instructions_mode: next.report_instructions_mode === "replace" ? "replace" : "add",
+      unit: next.unit ?? null,
     });
   return getAssessment(id);
 }
@@ -1376,9 +1676,12 @@ export function deleteSubmission(id: number): void {
     db.prepare("DELETE FROM gradings WHERE submission_id = ?").run(subId);
     db.prepare("DELETE FROM criterion_levels WHERE submission_id = ?").run(subId);
     db.prepare("DELETE FROM reports WHERE submission_id = ?").run(subId);
+    db.prepare("DELETE FROM paper_annotations WHERE submission_id = ?").run(subId);
     db.prepare("DELETE FROM dp_results WHERE submission_id = ?").run(subId);
     db.prepare("DELETE FROM question_error_tags WHERE submission_id = ?").run(subId);
     db.prepare("DELETE FROM question_skill_tags WHERE submission_id = ?").run(subId);
+    db.prepare("DELETE FROM submission_documents WHERE submission_id = ?").run(subId);
+    db.prepare("DELETE FROM project_work WHERE submission_id = ?").run(subId);
     db.prepare("DELETE FROM submissions WHERE id = ?").run(subId);
   });
   run(id);
@@ -1780,6 +2083,22 @@ export function getDescriptorCheck(
     .get(submissionId, descriptorId) as RawDescriptorCheckRow | undefined;
 }
 
+/**
+ * Saving or approving a criterion's level is the teacher agreeing with the ticks
+ * she left as they were: each rubric statement the tool judged and she did not
+ * change becomes hers (met_final = met_proposed). Ticks she changed are kept;
+ * statements the tool never judged stay unjudged. Returns how many it confirmed.
+ */
+export function confirmDescriptorChecks(submissionId: number, criterion: string): number {
+  return getDb()
+    .prepare(
+      `UPDATE descriptor_checks SET met_final = met_proposed
+     WHERE submission_id = ? AND met_final IS NULL AND met_proposed IS NOT NULL
+       AND descriptor_id IN (SELECT id FROM rubric_descriptors WHERE criterion = ?)`
+    )
+    .run(submissionId, criterion).changes;
+}
+
 /** Insert or replace one student's judgement on one descriptor. */
 export function upsertDescriptorCheck(input: {
   submission_id: number;
@@ -2012,6 +2331,18 @@ export function findOrCreateIaExploration(studentId: number): IaExplorationRow {
     .prepare("INSERT INTO ia_explorations (student_id) VALUES (?)")
     .run(studentId);
   return getIaExploration(result.lastInsertRowid as number)!;
+}
+
+export function updateIaExplorationTeacherMarking(id: number, teacherMarking: string | null): IaExplorationRow | undefined {
+  getDb().prepare("UPDATE ia_explorations SET teacher_marking = @teacherMarking WHERE id = @id").run({ id, teacherMarking });
+  return getIaExploration(id);
+}
+
+export function updateIaExplorationCalibrationReview(id: number, review: unknown | null): IaExplorationRow | undefined {
+  getDb()
+    .prepare("UPDATE ia_explorations SET calibration_review = @review WHERE id = @id")
+    .run({ id, review: review == null ? null : JSON.stringify(review) });
+  return getIaExploration(id);
 }
 
 export function updateIaExplorationTopic(
@@ -2371,6 +2702,9 @@ export type QuestionSkillTagRow = {
   question_id: number;
   skill: string;
   quote: string;
+  /** A target id, "other", "topic", or NULL when not matched to a target yet. */
+  target: string | null;
+  suggestion_id: number | null;
   created_at: string;
 };
 
@@ -2383,16 +2717,32 @@ export function listSkillTags(submissionId: number): QuestionSkillTagRow[] {
 /** Re-tagging a paper replaces its skill tags outright, as with mechanisms. */
 export function replaceSkillTags(
   submissionId: number,
-  tags: { question_id: number; skill: string; quote: string }[]
+  tags: {
+    question_id: number;
+    skill: string;
+    quote: string;
+    target?: string | null;
+    suggestion_id?: number | null;
+  }[]
 ): void {
   const db = getDb();
   db.transaction(() => {
     db.prepare("DELETE FROM question_skill_tags WHERE submission_id = ?").run(submissionId);
     const insert = db.prepare(
-      `INSERT OR IGNORE INTO question_skill_tags (submission_id, question_id, skill, quote)
-       VALUES (?, ?, ?, ?)`
+      `INSERT OR IGNORE INTO question_skill_tags
+         (submission_id, question_id, skill, quote, target, suggestion_id)
+       VALUES (?, ?, ?, ?, ?, ?)`
     );
-    for (const tag of tags) insert.run(submissionId, tag.question_id, tag.skill, tag.quote);
+    for (const tag of tags) {
+      insert.run(
+        submissionId,
+        tag.question_id,
+        tag.skill,
+        tag.quote,
+        tag.target ?? null,
+        tag.suggestion_id ?? null
+      );
+    }
   })();
 }
 
@@ -2537,4 +2887,221 @@ export function addStudentAlias(studentId: number, alias: string, source: string
 
 export function deleteStudentAlias(id: number): void {
   getDb().prepare("DELETE FROM student_aliases WHERE id = ?").run(id);
+}
+
+// ---------------------------------------------------------------------------
+// submission_documents — a submission's extra files (projects: report + spreadsheet)
+// ---------------------------------------------------------------------------
+
+export type SubmissionDocumentRow = {
+  id: number;
+  submission_id: number;
+  original_name: string;
+  file_path: string;
+  kind: "pdf" | "docx" | "sheet" | "html" | "image";
+  text: string;
+  first_page: number | null;
+  page_count: number | null;
+  created_at: string;
+};
+
+export function listSubmissionDocuments(submissionId: number): SubmissionDocumentRow[] {
+  return getDb()
+    .prepare("SELECT * FROM submission_documents WHERE submission_id = ? ORDER BY id")
+    .all(submissionId) as SubmissionDocumentRow[];
+}
+
+export function getSubmissionDocument(id: number): SubmissionDocumentRow | undefined {
+  return getDb().prepare("SELECT * FROM submission_documents WHERE id = ?").get(id) as
+    | SubmissionDocumentRow
+    | undefined;
+}
+
+export function insertSubmissionDocument(input: {
+  submission_id: number;
+  original_name: string;
+  file_path: string;
+  kind: SubmissionDocumentRow["kind"];
+  text: string;
+  first_page?: number | null;
+  page_count?: number | null;
+}): SubmissionDocumentRow {
+  const result = getDb()
+    .prepare(
+      `INSERT INTO submission_documents (submission_id, original_name, file_path, kind, text, first_page, page_count)
+       VALUES (@submission_id, @original_name, @file_path, @kind, @text, @first_page, @page_count)`
+    )
+    .run({ ...input, first_page: input.first_page ?? null, page_count: input.page_count ?? null });
+  return getSubmissionDocument(Number(result.lastInsertRowid))!;
+}
+
+export function deleteSubmissionDocument(id: number): void {
+  getDb().prepare("DELETE FROM submission_documents WHERE id = ?").run(id);
+}
+
+// ---------------------------------------------------------------------------
+// project_work — a project submission as read, and the checks run on it
+// ---------------------------------------------------------------------------
+
+type RawProjectWorkRow = Omit<ProjectWorkRow, "reading" | "checks"> & { reading: string; checks: string | null };
+
+function mapProjectWork(row: RawProjectWorkRow): ProjectWorkRow {
+  return {
+    ...row,
+    reading: JSON.parse(row.reading) as ProjectReading,
+    checks: row.checks ? (JSON.parse(row.checks) as ProjectChecks) : null,
+  };
+}
+
+export function getProjectWork(submissionId: number): ProjectWorkRow | undefined {
+  const row = getDb().prepare("SELECT * FROM project_work WHERE submission_id = ?").get(submissionId) as
+    | RawProjectWorkRow
+    | undefined;
+  return row ? mapProjectWork(row) : undefined;
+}
+
+/** A fresh reading replaces the old one and drops its checks: they were about the old text. */
+export function upsertProjectReading(submissionId: number, reading: ProjectReading): ProjectWorkRow {
+  getDb()
+    .prepare(
+      `INSERT INTO project_work (submission_id, reading, checks) VALUES (?, ?, NULL)
+       ON CONFLICT(submission_id) DO UPDATE SET reading = excluded.reading, checks = NULL`
+    )
+    .run(submissionId, JSON.stringify(reading));
+  return getProjectWork(submissionId)!;
+}
+
+export function setProjectChecks(submissionId: number, checks: ProjectChecks): ProjectWorkRow {
+  getDb()
+    .prepare("UPDATE project_work SET checks = ? WHERE submission_id = ?")
+    .run(JSON.stringify(checks), submissionId);
+  return getProjectWork(submissionId)!;
+}
+
+/**
+ * Turns a criteria assessment set up the old way (a project marked as a test,
+ * with a stand-in question) into a project. Its questions go, with the
+ * transcripts and marks hanging off them; the task documents, descriptors,
+ * the students' files, criterion levels and descriptor ticks stay. Papers
+ * already transcribed or graded go back to "assigned", to be read as files.
+ */
+export function convertAssessmentToProject(assessmentId: number): { questionsRemoved: number; papersReset: number } {
+  const db = getDb();
+  const run = db.transaction(() => {
+    const questions = db.prepare("SELECT id FROM questions WHERE assessment_id = ?").all(assessmentId) as { id: number }[];
+    for (const q of questions) {
+      db.prepare("DELETE FROM transcripts WHERE question_id = ?").run(q.id);
+      db.prepare("DELETE FROM gradings WHERE question_id = ?").run(q.id);
+      db.prepare("DELETE FROM worked_solutions WHERE question_id = ?").run(q.id);
+      db.prepare("DELETE FROM questions WHERE id = ?").run(q.id);
+    }
+    db.prepare("DELETE FROM level_thresholds WHERE assessment_id = ?").run(assessmentId);
+    db.prepare("UPDATE assessments SET assessment_type = 'project', no_name_mask = 1 WHERE id = ?").run(assessmentId);
+    const reset = db
+      .prepare(
+        "UPDATE submissions SET status = 'assigned' WHERE assessment_id = ? AND status IN ('transcribed', 'graded', 'reviewed')"
+      )
+      .run(assessmentId);
+    return { questionsRemoved: questions.length, papersReset: reset.changes };
+  });
+  return run();
+}
+
+// ---------------------------------------------------------------------------
+// class_personas / student_clients — the client each student works with all year
+// ---------------------------------------------------------------------------
+
+export function getClassPersonas(classId: number): ClassPersonasRow | undefined {
+  const row = getDb().prepare("SELECT * FROM class_personas WHERE class_id = ?").get(classId) as
+    | (Omit<ClassPersonasRow, "personas"> & { personas: string })
+    | undefined;
+  return row ? { ...row, personas: JSON.parse(row.personas) as Persona[] } : undefined;
+}
+
+export function saveClassPersonas(classId: number, sourceName: string, personas: Persona[]): ClassPersonasRow {
+  getDb()
+    .prepare(
+      `INSERT INTO class_personas (class_id, source_name, personas, updated_at) VALUES (?, ?, ?, datetime('now'))
+       ON CONFLICT(class_id) DO UPDATE SET source_name = excluded.source_name, personas = excluded.personas,
+       updated_at = excluded.updated_at`
+    )
+    .run(classId, sourceName, JSON.stringify(personas));
+  return getClassPersonas(classId)!;
+}
+
+export function getStudentClient(studentId: number): StudentClientRow | undefined {
+  return getDb().prepare("SELECT * FROM student_clients WHERE student_id = ?").get(studentId) as
+    | StudentClientRow
+    | undefined;
+}
+
+export function listStudentClients(classId: number): StudentClientRow[] {
+  return getDb()
+    .prepare(
+      "SELECT sc.* FROM student_clients sc JOIN students s ON s.id = sc.student_id WHERE s.class_id = ?"
+    )
+    .all(classId) as StudentClientRow[];
+}
+
+export function upsertStudentClient(input: {
+  student_id: number;
+  persona: string | null;
+  career: string | null;
+  city: string | null;
+  complication: string | null;
+  notes: string | null;
+  source: StudentClientRow["source"];
+  evidence?: string | null;
+}): StudentClientRow {
+  getDb()
+    .prepare(
+      `INSERT INTO student_clients (student_id, persona, career, city, complication, notes, source, evidence, updated_at)
+       VALUES (@student_id, @persona, @career, @city, @complication, @notes, @source, @evidence, datetime('now'))
+       ON CONFLICT(student_id) DO UPDATE SET persona = excluded.persona, career = excluded.career,
+         city = excluded.city, complication = excluded.complication, notes = excluded.notes,
+         source = excluded.source, evidence = excluded.evidence, updated_at = excluded.updated_at`
+    )
+    .run({ ...input, evidence: input.evidence ?? null });
+  return getStudentClient(input.student_id)!;
+}
+
+// ---------------------------------------------------------------------------
+// paper_annotations — the comments beside a paper for its annotated copy
+// ---------------------------------------------------------------------------
+
+/** The comments saved for a paper, or null when none have been written yet. */
+export function getPaperAnnotations(
+  submissionId: number
+): { annotations: PaperAnnotation[]; updatedAt: string } | null {
+  const row = getDb()
+    .prepare("SELECT content, updated_at FROM paper_annotations WHERE submission_id = ?")
+    .get(submissionId) as { content: string; updated_at: string } | undefined;
+  if (!row) return null;
+  try {
+    const parsed = JSON.parse(row.content);
+    return { annotations: Array.isArray(parsed) ? (parsed as PaperAnnotation[]) : [], updatedAt: row.updated_at };
+  } catch {
+    return { annotations: [], updatedAt: row.updated_at };
+  }
+}
+
+export function savePaperAnnotations(submissionId: number, annotations: PaperAnnotation[]): void {
+  getDb()
+    .prepare(
+      `INSERT INTO paper_annotations (submission_id, content) VALUES (?, ?)
+       ON CONFLICT(submission_id) DO UPDATE SET content = excluded.content, updated_at = datetime('now')`
+    )
+    .run(submissionId, JSON.stringify(annotations));
+}
+
+/** The papers of an assessment that have comments written for the annotated copy. */
+export function listAnnotatedSubmissionIds(assessmentId: number): number[] {
+  const rows = getDb()
+    .prepare(
+      `SELECT a.submission_id AS id FROM paper_annotations a
+       JOIN submissions s ON s.id = a.submission_id
+       WHERE s.assessment_id = ? AND s.status != 'absent'`
+    )
+    .all(assessmentId) as { id: number }[];
+  return rows.map((r) => r.id);
 }

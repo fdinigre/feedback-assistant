@@ -3,6 +3,10 @@ import "server-only";
 import { displayStoredPath, resolveStoredPath } from "@/lib/assessment/file-paths";
 
 import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { MAX_FIGURES, extractDocxFigures } from "@/lib/assessment/doc-figures";
+import { rasterizePdf } from "@/lib/pdf";
 import {
   getAssessment,
   insertQuestion,
@@ -13,7 +17,7 @@ import {
 import type { DpQuestionScheme, DpSchemeMark, DpSubpart } from "@/lib/types";
 import { getForbiddenNames } from "@/lib/pipeline/guards";
 import { runClaudeJson } from "@/lib/pipeline/run";
-import { extractFileText } from "@/lib/assessment/extract-text";
+import { extractDocxText, extractFileText } from "@/lib/assessment/extract-text";
 import { clearParseApproved, ensureDpDir, examinerInstructionsPath } from "@/lib/assessment/dp-paths";
 
 export type MsParseResult = {
@@ -72,7 +76,28 @@ type RawQuestion = {
   subparts: RawSubpart[];
 };
 
-function buildPrompt(documentText: string): string {
+/** What the attached pictures are: a Word file's own pictures, or a PDF's pages. */
+type Figures = { kind: "docx" | "pdf"; count: number } | null;
+
+const FIGURES_BLOCK = (f: NonNullable<Figures>) =>
+  f.kind === "docx"
+    ? `
+PICTURES: part of this markscheme is drawn, not typed (a completed tree diagram, a sketch of a curve, a
+graph, a table pasted as a picture). The ${f.count} image file(s) listed at the very end are those pictures,
+in order: the first is "[figure 1]" in the text above, the second "[figure 2]", and so on, and each marker
+stands where its picture sits. Open every one. Write what each picture shows into the "scheme" of the part
+it belongs to (every value, label and probability on a tree diagram's branches; the labelled values and
+shading of a sketch), and take any mark code printed in it into "marks" as usual.
+`
+    : `
+PAGE IMAGES: the ${f.count} image file(s) listed at the very end are the markscheme's pages, in order. Part of
+a markscheme is often drawn rather than typed (a completed tree diagram, a sketch of a curve, a graph), and
+then it is missing from the text above. Open every page, and write what each drawing shows into the
+"scheme" of the part it belongs to (every value, label and probability on a tree diagram's branches; the
+labelled values and shading of a sketch). Where the text above and a page disagree, the page is right.
+`;
+
+function buildPrompt(documentText: string, paperText: string | null = null, figures: Figures = null): string {
   return `You are structuring an official IB Diploma Programme mathematics markscheme into
 strict JSON so a separate grading tool can mark student work against it mark-by-mark.
 
@@ -83,16 +108,18 @@ transcribe raw whitespace artifacts).
 --- DOCUMENT TEXT START ---
 ${documentText}
 --- DOCUMENT TEXT END ---
-
+${paperText ? PAPER_BLOCK(paperText) : ""}${figures ? FIGURES_BLOCK(figures) : ""}
 TASK: emit one JSON object per genuine, numbered top-level question (1, 2, 3, ...) that has
-marks awarded (i.e. it ends with a "[Total: N marks]" annotation in the source). Ignore any
+marks awarded (i.e. it ends with a "[Total: N marks]" annotation in the source${
+    paperText ? `, or starts with a "[Maximum mark: N]" line as in an IB Questionbank export` : ""
+  }). Ignore any
 front matter, instructions, abbreviation legends, or cover/copyright pages — those are not
 questions.
 
 For EACH question, produce:
 {
   "number": "<top-level question number as a string, e.g. \\"1\\">",
-  "totalMarks": <number, from the question's "[Total: N marks]" annotation>,
+  "totalMarks": <number, from the question's "[Total: N marks]"${paperText ? ` or "[Maximum mark: N]"` : ""} annotation>,
   "subparts": [ <see below>, ... ]
 }
 
@@ -102,7 +129,7 @@ Nested sub-parts use dot notation for the label, e.g. "b.i", "b.ii" for part (b)
 Each subpart:
 {
   "label": "<'a' | 'b.i' | '' etc — '' only if the question has no sub-parts at all>",
-  "maxMarks": <number, from that sub-part's "[N marks]" annotation>,
+  "maxMarks": <number, from that sub-part's "[N marks]" annotation${paperText ? `; where the markscheme gives none, from the "[N]" printed beside that part on the exam paper` : ""}>,
   "scheme": "<verbatim reconstruction of the sub-part's mathematical/textual content: the
              answer, alternative equivalent forms given in parentheses after the answer, and
              the literal structural labels METHOD 1 / METHOD 2 / EITHER / OR / THEN when
@@ -135,6 +162,22 @@ MARK NOTATION RULES — read carefully, these preserve the official IB grading s
 
 Return ONLY a strict JSON array of question objects (as described above), no prose, no code fences.`;
 }
+
+/**
+ * The exam paper, given beside a markscheme that may print answers only (a Questionbank
+ * export, or a teacher's own key): it says which question and part each answer belongs
+ * to and what each part is worth. Marks still come from the markscheme alone.
+ */
+const PAPER_BLOCK = (paperText: string) => `
+THE EXAM PAPER, for reference only. A markscheme often prints answers and marks without the
+questions, and sometimes without a number on every question or part. Use the paper to tell which
+question and part each answer belongs to, to number them as the paper does, and to read a part's
+maximum from the "[N]" beside it where the markscheme gives none. Take every mark, code and
+scheme from the MARKSCHEME above, never from the paper.
+--- EXAM PAPER TEXT START ---
+${paperText}
+--- EXAM PAPER TEXT END ---
+`;
 
 function normalizeLabel(label: unknown): string {
   return typeof label === "string" ? label.trim() : "";
@@ -203,7 +246,24 @@ export async function parseMarkscheme(assessmentId: number): Promise<MsParseResu
     );
   }
 
-  const pages = await extractFileText(markschemePath);
+  // The pictures go too: a markscheme often answers in a drawing the text reader cannot see.
+  const figureDir = fs.mkdtempSync(path.join(os.tmpdir(), "ms-figures-"));
+  let figurePaths: string[] = [];
+  let figures: Figures = null;
+  let pages: string[];
+  const isDocx = /\.docx$/i.test(markschemePath);
+  if (isDocx) {
+    const prepared = await extractDocxFigures(fs.readFileSync(markschemePath), figureDir).catch(() => null);
+    pages = [await extractDocxText(markschemePath, prepared?.docx)];
+    figurePaths = prepared?.figures ?? [];
+    if (figurePaths.length > 0) figures = { kind: "docx", count: figurePaths.length };
+  } else {
+    pages = await extractFileText(markschemePath);
+    if (/\.pdf$/i.test(markschemePath)) {
+      figurePaths = (await rasterizePdf(markschemePath, figureDir).catch(() => [] as string[])).slice(0, MAX_FIGURES);
+      if (figurePaths.length > 0) figures = { kind: "pdf", count: figurePaths.length };
+    }
+  }
   const fullText = pages.join("\n\n");
 
   const { text: instructionsText } = detectExaminerInstructions(pages);
@@ -214,13 +274,30 @@ export async function parseMarkscheme(assessmentId: number): Promise<MsParseResu
     examinerInstructionsSaved = true;
   }
 
+  // The paper, when it is on file, so an answers-only markscheme can be matched to its questions.
+  let paperText: string | null = null;
+  const paperPath = assessment.paper_file ? resolveStoredPath(assessment.paper_file) : null;
+  if (paperPath) {
+    try {
+      paperText = (await extractFileText(paperPath)).join("\n\n").slice(0, 60000) || null;
+    } catch {
+      paperText = null; // an unreadable paper only loses the cross-reference
+    }
+  }
+
   const forbiddenNames = getForbiddenNames();
-  const prompt = buildPrompt(fullText);
-  const parsed = await runClaudeJson<unknown>({
-    purpose: "ms-parse",
-    prompt,
-    forbiddenNames,
-  });
+  const prompt = buildPrompt(fullText, paperText, figures);
+  let parsed: unknown;
+  try {
+    parsed = await runClaudeJson<unknown>({
+      purpose: "ms-parse",
+      prompt,
+      ...(figurePaths.length > 0 ? { imagePaths: figurePaths } : {}),
+      forbiddenNames,
+    });
+  } finally {
+    fs.rmSync(figureDir, { recursive: true, force: true });
+  }
   const rawQuestions = toRawQuestions(parsed);
   if (rawQuestions.length === 0) {
     throw new Error(

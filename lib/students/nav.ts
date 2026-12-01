@@ -1,6 +1,8 @@
 import "server-only";
 
-import { listStudents } from "@/lib/db/queries";
+import {
+  listStudentsShown,
+} from "@/lib/db/queries";
 
 export type StudentNav = {
   position: number | null;
@@ -11,7 +13,7 @@ export type StudentNav = {
 
 /** Prev/next/position for the student profile page's nav bar, ordered by name (case-insensitive) within the same class. */
 export function computeStudentNav(classId: number, currentStudentId: number): StudentNav {
-  const students = [...listStudents(classId)].sort((a, b) =>
+  const students = [...listStudentsShown(classId)].sort((a, b) =>
     a.name.localeCompare(b.name, undefined, { sensitivity: "base" })
   );
   const idx = students.findIndex((s) => s.id === currentStudentId);

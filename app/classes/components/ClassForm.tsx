@@ -1,5 +1,6 @@
 "use client";
 
+import { subjectsFor } from "@/lib/profiles/subjects";
 import { useActionState, useState } from "react";
 import {
   createClassAction,
@@ -10,11 +11,15 @@ import type { ClassRow, Programme } from "@/lib/types";
 
 const initialState: ClassFormState = { error: null };
 
+/** A subject guide already on file, so the form can say it will be used. */
+export type GuideOnFile = { subject: string; year: string; fileName: string; confirmed: boolean };
+const yearOf = (p: Programme) => (p === "DP" ? "DP" : "MYP5");
+
 const MYP_GRADES = [9, 10, 11, 12];
 
 /** Examples for the course box, so it is clear any wording will do. */
 const COURSE_HINT: Record<Programme, string> = {
-  MYP: "e.g. Extended, Standard, Financial Math",
+  MYP: "e.g. Extended, Standard",
   DP: "e.g. AA HL, AI SL",
 };
 
@@ -24,13 +29,22 @@ function ProgrammeFields({
   dpYear,
   grade,
   course,
+  subject,
+  guides,
 }: {
   programme: Programme;
   onProgrammeChange: (p: Programme) => void;
   dpYear?: number | null;
   grade?: number;
   course?: string | null;
+  subject?: string | null;
+  /** Given for a new class: the subject is then required, and the guides on file are named. */
+  guides?: GuideOnFile[];
 }) {
+  const isNew = guides !== undefined;
+  const [picked, setPicked] = useState<string>(subject ?? "");
+  const onFile = (key: string) => guides?.find((g) => g.subject === key && g.year === yearOf(programme));
+  const pickedGuide = picked ? onFile(picked) : undefined;
   return (
     <>
       <div>
@@ -48,6 +62,44 @@ function ProgrammeFields({
           <option value="MYP">MYP</option>
           <option value="DP">DP</option>
         </select>
+      </div>
+
+      <div>
+        <label className="block text-sm font-medium text-slate-700" htmlFor="subject">
+          Subject
+        </label>
+        {/* Keyed on the programme so the choice resets when the list changes. */}
+        <select
+          key={programme}
+          id="subject"
+          name="subject"
+          required={isNew}
+          defaultValue={subject ?? ""}
+          onChange={(e) => setPicked(e.target.value)}
+          className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
+        >
+          <option value="" disabled={isNew}>
+            {isNew ? "Choose the subject" : "Not set (mathematics)"}
+          </option>
+          {subjectsFor(programme).map((s) => {
+            const g = onFile(s.key);
+            return (
+              <option key={s.key} value={s.key}>
+                {s.label}
+                {g?.confirmed ? " — guide on file" : ""}
+              </option>
+            );
+          })}
+        </select>
+        <p className="mt-1 text-xs text-slate-600">
+          {!isNew
+            ? "Sets the names of the criteria this class is marked on."
+            : !picked
+              ? "The criteria and level descriptors come from the subject's IB guide."
+              : pickedGuide?.confirmed
+                ? `Uses the guide you already have on file (${pickedGuide.fileName}).`
+                : "Next you upload this subject's IB guide (a PDF). The app reads the criteria and level descriptors from it for you to check, and the class is ready once you have."}
+        </p>
       </div>
 
       <div>
@@ -104,7 +156,7 @@ function ProgrammeFields({
   );
 }
 
-export function NewClassForm() {
+export function NewClassForm({ guides }: { guides: GuideOnFile[] }) {
   const [programme, setProgramme] = useState<Programme>("MYP");
   // React resets the form's fields once the action finishes, which puts the
   // programme box back on MYP; the fields shown below have to follow it.
@@ -128,10 +180,10 @@ export function NewClassForm() {
           name="name"
           required
           className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
-          placeholder="e.g. Grade 9 Math A"
+          placeholder="e.g. 9 Science A"
         />
       </div>
-      <ProgrammeFields programme={programme} onProgrammeChange={setProgramme} />
+      <ProgrammeFields key={programme} programme={programme} onProgrammeChange={setProgramme} guides={guides} />
       {state.error && <p className="text-sm text-red-600">{state.error}</p>}
       <button
         type="submit"
@@ -185,6 +237,20 @@ export function EditClassForm({ cls }: { cls: ClassRow }) {
       >
         <option value="MYP">MYP</option>
         <option value="DP">DP</option>
+      </select>
+      <select
+        key={programme}
+        name="subject"
+        defaultValue={cls.subject ?? ""}
+        aria-label="Subject"
+        className="rounded-md border border-slate-300 px-2 py-1 text-sm"
+      >
+        <option value="">Subject not set (mathematics)</option>
+        {subjectsFor(programme).map((s) => (
+          <option key={s.key} value={s.key}>
+            {s.label}
+          </option>
+        ))}
       </select>
       <input
         name="course"

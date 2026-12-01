@@ -1,3 +1,4 @@
+import { SubmitButton } from "@/app/_components/SubmitButton";
 import { IA_MILESTONES, type IaMilestone } from "@/lib/types";
 import { saveDeadlinesAction } from "../actions";
 
@@ -34,12 +35,9 @@ export function DeadlineEditor({
         </div>
       ))}
       <div className="col-span-full">
-        <button
-          type="submit"
-          className="rounded-md bg-slate-900 px-3 py-1.5 text-sm font-medium text-white hover:bg-slate-700"
-        >
+        <SubmitButton pendingLabel="Working…" className="rounded-md bg-slate-900 px-3 py-1.5 text-sm font-medium text-white hover:bg-slate-700">
           Save deadlines
-        </button>
+        </SubmitButton>
       </div>
     </form>
   );

@@ -57,15 +57,23 @@ export function AnswerShape({
             Numbered parts the students answer on the sheet itself. They are read off the task
             sheet like a blank test, and the sheet becomes the paper the name mask below is placed on.
           </p>
-          <button
-            type="submit"
-            disabled={pending || !hasTaskSheet}
-            className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium hover:bg-slate-50 disabled:opacity-50"
-          >
-            {pending ? "Reading the task sheet…" : "Read the parts from the task sheet"}
-          </button>
-          {!hasTaskSheet && (
-            <p className="text-xs text-slate-500">Label one of the task documents as the task sheet first.</p>
+          {hasTaskSheet ? (
+            <button
+              type="submit"
+              disabled={pending}
+              className="rounded-md border border-slate-400 bg-white px-3 py-1.5 text-xs font-medium text-slate-900 hover:bg-slate-50 disabled:opacity-50"
+            >
+              {pending ? "Reading the task sheet…" : "Read the parts from the task sheet"}
+            </button>
+          ) : (
+            // A greyed-out button reads as broken; say what has to happen first instead.
+            <p className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+              To use this, first{" "}
+              <a href="#setup-documents" className="font-medium underline underline-offset-2">
+                label one of the task documents
+              </a>{" "}
+              as the task sheet. The button to read its parts appears here once you have.
+            </p>
           )}
           {state.error && <p className="text-xs text-red-600">{state.error}</p>}
           {state.error === null && state.added != null && (

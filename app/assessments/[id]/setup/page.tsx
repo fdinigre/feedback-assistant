@@ -1,6 +1,16 @@
+import { criterionNames, getSubject } from "@/lib/profiles/subjects";
+import { wordingFor } from "@/lib/profiles/marking";
+import { getSubjectGuide, guideYear } from "@/lib/guides/store";
+import { guideDescriptorsFor } from "@/lib/guides/descriptors";
+import { fillDescriptorsFromGuideAction } from "@/app/guides/actions";
+import { SubmitButton } from "@/app/_components/SubmitButton";
+import { buildSetupChecklist, type SetupPartKey } from "@/lib/assessment/setup-checklist";
+import { Help } from "@/app/_components/Help";
+import { AssessmentSteps } from "../_components/AssessmentSteps";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import {
+  solutionIsExemplar,
   countCriterionLevels,
   getAssessment,
   getQuestionDataFootprint,
@@ -13,6 +23,7 @@ import {
   listSubmissions,
   listTaskDocuments,
   listWorkedSolutions,
+  getClass,
 } from "@/lib/db/queries";
 import { computeCompleteness } from "@/lib/assessment/completeness";
 import { LEVEL_BANDS, usesLevelThresholds } from "@/lib/assessment/bands";
@@ -29,13 +40,16 @@ import {
 import { Breadcrumb } from "@/app/_components/Breadcrumb";
 import { NameMaskEditor } from "./_components/NameMaskEditor";
 import { NoNameMaskToggle } from "./_components/NoNameMaskToggle";
+import { CriterionASource } from "./_components/CriterionASource";
+import { criteriaJudgedOnRubric, criteriaWithRubric } from "@/lib/profiles/marking";
 import { ReportInstructions } from "./_components/ReportInstructions";
 import { LearningTargetCombobox } from "./_components/LearningTargetCombobox";
+import { NewTargetsReview } from "./_components/NewTargetsReview";
 import { PaperAutofill } from "./_components/PaperAutofill";
 import { WorkedSolutionUpload } from "./_components/WorkedSolutionUpload";
 import { ThresholdsForm } from "./_components/ThresholdsForm";
 import { ProposeKey } from "./_components/ProposeKey";
-import { isFmTest } from "@/lib/assessment/course";
+import { isFmTest, isProject } from "@/lib/assessment/course";
 import { DpSetup } from "./_components/DpSetup";
 import { RemoveQuestionButton } from "./_components/RemoveQuestionButton";
 import { RubricDescriptorEditor } from "./_components/RubricDescriptorEditor";
@@ -44,6 +58,8 @@ import { TaskDocuments } from "./_components/TaskDocuments";
 import { AnswerShape } from "./_components/AnswerShape";
 import { NotesForm } from "./_components/NotesForm";
 import { CriteriaEditor } from "./_components/CriteriaEditor";
+import { ConvertToProject } from "./_components/ConvertToProject";
+import { SolutionRole } from "./_components/SolutionRole";
 import { ALL_CRITERIA } from "@/lib/assessment/criteria";
 import { RUBRIC_SOURCE_KINDS } from "@/lib/assessment/task-document-kinds";
 import { paperPreviewPageCount } from "@/lib/assessment/paper-preview";
@@ -79,6 +95,7 @@ export default async function AssessmentSetupPage({
             Back to assessment
           </Link>
         </div>
+        <AssessmentSteps assessmentId={assessmentId} />
         <DpSetup assessment={assessment} />
       </div>
     );
@@ -93,6 +110,7 @@ export default async function AssessmentSetupPage({
   const descriptorFootprints = Object.fromEntries(
     descriptors.map((d) => [d.id, getDescriptorFootprint(d.id)])
   );
+  // The whole grade's list, shared by every class (9E and 9STD sit many of the same papers).
   const learningTargets = listLearningTargets(assessment.grade);
   const completeness = computeCompleteness(assessmentId);
 
@@ -105,11 +123,17 @@ export default async function AssessmentSetupPage({
   const targetsById = new Map(learningTargets.map((t) => [t.id, t]));
   // Every criterion judged against descriptors rather than arithmetic. C belongs here:
   // the grader already reads a Criterion C rubric, but there was nowhere to write one.
-  const rubricCriteria = assessment.criteria.filter((c) => c === "B" || c === "C" || c === "D");
+  // A project judges every criterion on descriptors, Criterion A included: there
+  // are no marks for A to be arithmetic on.
+  const project = isProject(assessment);
+  const rubricCriteria = project
+    ? assessment.criteria
+    : criteriaWithRubric(assessment);
   // A B or D task is defined by its documents — task sheet, template, checklist,
   // exemplar — and no two come with the same set, so it gets a list of them where a
   // test gets its one blank paper. (C alone never stands; with A it is a test.)
-  const isRubricTask = assessment.criteria.some((c) => c === "B" || c === "D");
+  const subjectKey = assessment.class_id !== null ? getClass(assessment.class_id)?.subject ?? null : null;
+  const isRubricTask = project || criteriaJudgedOnRubric(assessment, subjectKey).length > 0;
   const taskDocuments = isRubricTask ? listTaskDocuments(assessmentId) : [];
   const descriptorSource: "documents" | "paper" | null = taskDocuments.some(
     (d) => RUBRIC_SOURCE_KINDS.includes(d.kind)
@@ -134,6 +158,12 @@ export default async function AssessmentSetupPage({
     .filter((q) => q.variant !== "standard")
     .reduce((sum, q) => sum + q.max_points, 0);
   const hasVariants = questions.some((q) => q.variant !== null);
+  // The class's confirmed subject guide, if there is one: a criterion with no
+  // descriptors yet can be started from it.
+  const guideSubject = getSubject(assessment.class_id !== null ? getClass(assessment.class_id)?.subject : null);
+  const classGuide = guideSubject ? getSubjectGuide(guideSubject.key, guideYear(guideSubject.programme)) : undefined;
+  const guideRowsFor = (criterion: string): number =>
+    classGuide?.status === "confirmed" ? guideDescriptorsFor(classGuide.content, criterion).length : 0;
 
   return (
     <div className="max-w-3xl pb-16">
@@ -150,41 +180,149 @@ export default async function AssessmentSetupPage({
           Back to assessment
         </Link>
       </div>
+      <AssessmentSteps assessmentId={assessmentId} />
 
-      <div className="mt-4 rounded-md border border-slate-200 p-4">
-        {completeness.ready ? (
-          <p className="text-sm font-medium text-emerald-700">
-            Setup complete — status is &ldquo;ready&rdquo;.
-          </p>
-        ) : (
-          <div>
-            <p className="text-sm font-medium text-amber-700">Still missing:</p>
-            <ul className="mt-1 list-inside list-disc text-sm text-amber-700">
-              {completeness.missing.map((m) => (
-                <li key={m}>{m}</li>
+      {(() => {
+        // The parts this assessment needs, in the order to do them. A project is
+        // judged on its criteria and rubric alone; a test also has questions, a
+        // key and names to hide.
+        const parts: SetupPartKey[] = project
+          ? ["criteria", "rubric"]
+          : [
+              "questions",
+              "key",
+              ...(usesLevelThresholds(assessment) ? (["thresholds"] as SetupPartKey[]) : []),
+              ...(rubricCriteria.length > 0 ? (["rubric"] as SetupPartKey[]) : []),
+              "mask",
+            ];
+        const checklist = buildSetupChecklist(parts, completeness.missing);
+        const current = checklist.findIndex((part) => !part.done);
+        return (
+          <>
+          <div id="setup-parts" className="mt-4 scroll-mt-4 rounded-lg border border-slate-200 bg-white p-5">
+            <p className={`text-sm font-medium ${completeness.ready ? "text-emerald-700" : "text-slate-900"}`}>
+              {completeness.ready
+                ? "Setup is complete. The papers can be uploaded and marked."
+                : "Setup has these parts. Do them in order; each links to its place on this page."}
+            </p>
+            <ol className="mt-3 space-y-2">
+              {checklist.map((part, i) => (
+                <li key={part.key} className="flex items-start gap-3">
+                  <span
+                    aria-hidden
+                    className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-xs font-semibold ${
+                      part.done
+                        ? "bg-emerald-100 text-emerald-800"
+                        : i === current
+                          ? "bg-blue-600 text-white"
+                          : "bg-slate-100 text-slate-600"
+                    }`}
+                  >
+                    {part.done ? "✓" : i + 1}
+                  </span>
+                  <div className="min-w-0 text-sm">
+                    <a href={`#${part.anchor}`} className="font-medium text-slate-900 underline-offset-2 hover:underline">
+                      {part.title}
+                    </a>
+                    {part.missing.map((m) => (
+                      <p key={m} className="text-amber-800">
+                        Still needed: {m}
+                      </p>
+                    ))}
+                  </div>
+                </li>
               ))}
-            </ul>
+            </ol>
           </div>
+
+          {/* The same list, kept in view while the page scrolls: pinned in the right
+              margin on a wide window, and as a way back to the list on a narrow one.
+              Following a link in the list above used to leave it behind. */}
+          <nav
+            aria-label="Setup parts"
+            className="fixed right-6 top-28 z-20 hidden w-52 rounded-lg border border-slate-200 bg-white p-4 min-[1400px]:block print:hidden"
+          >
+            <p className="text-xs font-medium uppercase tracking-wider text-slate-600">Setup parts</p>
+            <ol className="mt-2 space-y-1.5">
+              {checklist.map((part, i) => (
+                <li key={part.key}>
+                  <a href={`#${part.anchor}`} className="flex items-start gap-2 text-sm text-slate-800 hover:underline">
+                    <span
+                      aria-hidden
+                      className={`mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[11px] font-semibold ${
+                        part.done
+                          ? "bg-emerald-100 text-emerald-800"
+                          : i === current
+                            ? "bg-blue-600 text-white"
+                            : "bg-slate-100 text-slate-600"
+                      }`}
+                    >
+                      {part.done ? "✓" : i + 1}
+                    </span>
+                    <span>{part.title}</span>
+                  </a>
+                </li>
+              ))}
+            </ol>
+          </nav>
+          <a
+            href="#setup-parts"
+            className="fixed bottom-6 right-6 z-20 rounded-full border border-slate-300 bg-white px-4 py-2.5 text-sm font-medium text-slate-800 shadow-sm hover:bg-slate-50 min-[1400px]:hidden print:hidden"
+          >
+            ↑ Setup parts
+          </a>
+          </>
+        );
+      })()}
+
+      {/* How the work comes in is part of setting the task up, so it is said here
+          like any other setting — with the one change that can be made after the
+          fact (a task set up as a test that is really a project) beside it. */}
+      <section className="mt-8">
+        <h2 id="setup-handin" className="scroll-mt-4 text-lg font-semibold text-slate-900">
+          How the work is handed in
+        </h2>
+        <p className="mt-1 text-sm text-slate-700">
+          {project
+            ? "As files (a project): each student hands in documents, spreadsheets or a report, read as typed and judged on each criterion's descriptors."
+            : fmTest
+              ? "On paper, as a points test: scanned papers, marked question by question for a score out of the total."
+              : isRubricTask
+                ? "On paper, as a task marked on the criteria: scanned work, read by the app and judged against the rubric."
+                : "On paper, as a test: scanned papers, marked question by question against your worked solution."}
+        </p>
+        {!fmTest && !project && isRubricTask && (
+          <ConvertToProject assessmentId={assessmentId} questionCount={questions.length} />
         )}
-      </div>
+      </section>
 
       {/* Criteria, for when one was missed when the assessment was created. A
           points-only test is not marked on criteria at all. */}
       {!fmTest && (
         <section className="mt-8">
-          <h2 className="text-lg font-semibold text-slate-900">Criteria</h2>
+          <h2 id="setup-criteria" className="scroll-mt-4 text-lg font-semibold text-slate-900">Criteria</h2>
           <CriteriaEditor
             assessmentId={assessmentId}
             criteria={assessment.criteria}
+            names={criterionNames(
+              assessment.class_id !== null ? getClass(assessment.class_id)?.subject : null
+            )}
             gradedCounts={Object.fromEntries(ALL_CRITERIA.map((c) => [c, countCriterionLevels(assessmentId, c)]))}
           />
+          {!project && assessment.criteria.includes("A") && (
+            <CriterionASource
+              assessmentId={assessmentId}
+              byDescriptors={assessment.a_by_descriptors === true}
+              criterionName={criterionNames(subjectKey).A}
+            />
+          )}
         </section>
       )}
 
       {isRubricTask ? (
         /* A B/D task: every document it came with, read by the grader beside the work. */
         <section className="mt-8">
-          <h2 className="text-lg font-semibold text-slate-900">Task documents</h2>
+          <h2 id="setup-documents" className="scroll-mt-4 text-lg font-semibold text-slate-900">Task documents</h2>
           <p className="mt-1 text-sm text-slate-600">
             Everything this task came with. The grader reads all of them beside every
             student&apos;s work, each the way its label says: the template&apos;s headings are not
@@ -200,9 +338,18 @@ export default async function AssessmentSetupPage({
           <div className="mt-3">
             <TaskDocuments assessmentId={assessmentId} documents={taskDocuments} />
           </div>
+          {project && (
+            <p className="mt-3 rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-700">
+              For a project the template matters twice: the grader knows what was handed to the
+              students, and a spreadsheet template with a <span className="font-medium">Teacher Key</span>{" "}
+              tab is what each student&apos;s .xlsx is checked against (live formulas, hard-coded
+              cells). No worked solution is needed — every student&apos;s numbers are their own, so the
+              mathematics is checked from each student&apos;s inputs.
+            </p>
+          )}
           {/* Before the name mask: reading the parts off the task sheet is what makes
               the sheet the paper, and the mask has no page to show until then. */}
-          {questions.length === 0 && (
+          {!project && questions.length === 0 && (
             <AnswerShape
               assessmentId={assessmentId}
               hasTaskSheet={taskDocuments.some((d) => d.kind === "task")}
@@ -213,7 +360,7 @@ export default async function AssessmentSetupPage({
         /* The blank test comes first: it fills the question list in, and the
            name mask is far easier to place once its pages can be previewed. */
         <section className="mt-8">
-          <h2 className="text-lg font-semibold text-slate-900">Blank test</h2>
+          <h2 className="text-lg font-semibold text-slate-900">Blank test<Help term="blankTest" label="a blank test" /></h2>
           {assessment.paper_file && (
             <p className="mt-1 text-sm text-emerald-700">
               A blank test is uploaded ({/\.docx$/i.test(assessment.paper_file) ? "Word" : "PDF"}). Upload
@@ -226,9 +373,11 @@ export default async function AssessmentSetupPage({
         </section>
       )}
 
-      {/* Name mask */}
+      {/* Name mask. A project is typed files: names in the text are taken out as it
+          is read, and a page with a name on it is never sent as an image. */}
+      {!project && (
       <section className="mt-10">
-        <h2 className="text-lg font-semibold text-slate-900">Name mask</h2>
+        <h2 id="setup-mask" className="scroll-mt-4 text-lg font-semibold text-slate-900">Name mask<Help term="nameMask" label="a name mask" /></h2>
         <p className="mt-1 text-sm text-slate-600">
           Defines the region blacked out before a scan is sent to the AI. Page 1 is required; add a
           second page if the name is repeated there (e.g. a header on page 2).
@@ -264,6 +413,7 @@ export default async function AssessmentSetupPage({
             );
           })()}
       </section>
+      )}
 
       {/* Report instructions */}
       <section className="mt-10">
@@ -281,10 +431,14 @@ export default async function AssessmentSetupPage({
         />
       </section>
 
-      {/* Questions */}
+      {/* Questions, thresholds and the worked solution: a test's. A project has
+          none — its files are judged on the descriptors below. */}
+      {!project && (<>
+      <NewTargetsReview assessment={assessment} />
+
       <section className="mt-10">
         <div className="flex items-baseline justify-between">
-          <h2 className="text-lg font-semibold text-slate-900">Questions</h2>
+          <h2 id="setup-questions" className="scroll-mt-4 text-lg font-semibold text-slate-900">Questions</h2>
           <span className="text-sm text-slate-600">
             Total: {totalPoints} points
             {hasVariants ? ` · modified version: ${modifiedTotal} points` : ""}
@@ -350,18 +504,22 @@ export default async function AssessmentSetupPage({
                     ))}
                   </select>
                 ) : null}
-                <LearningTargetCombobox
-                  name="learning_target_name"
-                  targets={learningTargets}
-                  defaultValue={target?.name}
-                />
+                <div>
+                  <LearningTargetCombobox
+                    name="learning_target_name"
+                    targets={learningTargets}
+                    defaultValue={target?.name}
+                  />
+                  {target?.status === "proposed" && (
+                    <Link href="/targets/library" className="mt-1 block text-xs text-amber-700 underline underline-offset-2">
+                      New wording, waiting for approval
+                    </Link>
+                  )}
+                </div>
                 <div className="flex items-center gap-1">
-                  <button
-                    type="submit"
-                    className="rounded-md border border-slate-300 px-2 py-1.5 text-xs font-medium hover:bg-slate-50"
-                  >
+                  <SubmitButton pendingLabel="Working…" className="rounded-md border border-slate-300 px-2 py-1.5 text-xs font-medium hover:bg-slate-50">
                     Save
-                  </button>
+                  </SubmitButton>
                   <button
                     formAction={moveQuestion.bind(null, assessmentId, q.id, "up")}
                     disabled={idx === 0}
@@ -431,12 +589,9 @@ export default async function AssessmentSetupPage({
             </select>
           ) : null}
           <LearningTargetCombobox name="learning_target_name" targets={learningTargets} />
-          <button
-            type="submit"
-            className="rounded-md bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-700"
-          >
+          <SubmitButton pendingLabel="Working…" className="rounded-md bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-700">
             Add question
-          </button>
+          </SubmitButton>
         </form>
       </section>
 
@@ -444,7 +599,7 @@ export default async function AssessmentSetupPage({
           and a points-only test has no levels at all. */}
       {usesLevelThresholds(assessment) && (
       <section className="mt-10">
-        <h2 className="text-lg font-semibold text-slate-900">Level thresholds</h2>
+        <h2 id="setup-thresholds" className="scroll-mt-4 text-lg font-semibold text-slate-900">Level thresholds<Help term="levelThresholds" label="a level threshold" /></h2>
         <p className="mt-1 text-sm text-slate-600">
           Minimum points needed to reach each Criterion A level (1-8), following your existing
           markscheme practice.
@@ -455,8 +610,9 @@ export default async function AssessmentSetupPage({
 
       {/* Worked solution */}
       <section className="mt-10">
-        <h2 className="text-lg font-semibold text-slate-900">
+        <h2 id="setup-key" className="scroll-mt-4 text-lg font-semibold text-slate-900">
           {fmTest ? "Answer key" : "Worked solution"}
+          <Help term={fmTest ? "answerKey" : "workedSolution"} label={fmTest ? "an answer key" : "a worked solution"} />
         </h2>
         <p className="mt-1 text-sm text-slate-600">
           {fmTest
@@ -465,6 +621,7 @@ export default async function AssessmentSetupPage({
               ? "Not needed when an exemplar or a worked solution is among the task documents above. Write here anything they don't say — what you will accept, how follow-through works on this task."
               : "Whole-assessment notes: full/partial credit rules, including follow-through."}
         </p>
+        {!fmTest && <SolutionRole assessmentId={assessmentId} exemplar={solutionIsExemplar(assessmentId)} />}
         {!isRubricTask && (
           <div className="mt-3">
             <WorkedSolutionUpload assessmentId={assessmentId} />
@@ -507,11 +664,12 @@ export default async function AssessmentSetupPage({
           </div>
         )}
       </section>
+      </>)}
 
       {/* Rubrics */}
       {rubricCriteria.length > 0 && (
         <section className="mt-10">
-          <h2 className="text-lg font-semibold text-slate-900">
+          <h2 id="setup-rubric" className="scroll-mt-4 text-lg font-semibold text-slate-900">
             What{" "}
             {rubricCriteria.length === 1
               ? `Criterion ${rubricCriteria[0]} is`
@@ -519,8 +677,9 @@ export default async function AssessmentSetupPage({
             marked against
           </h2>
           <p className="mt-1 text-sm text-slate-600">
-            The band descriptors below are the anchor — the worked solution above is only a
-            reference, since student solution paths may legitimately differ. A band descriptor
+            {project
+              ? "The band descriptors below are what each criterion is judged against, across the whole deliverable. Have them read off the rubric document above. A band descriptor"
+              : "The band descriptors below are the anchor — the worked solution above is only a reference, since student solution paths may legitimately differ. A band descriptor"}{" "}
             usually asks for several things at once, so it is split into one requirement per row:
             the grader says which were met and you tick them off while reviewing, and the level
             stays yours to set. Most tasks print this table, so it can be read straight off the
@@ -533,6 +692,27 @@ export default async function AssessmentSetupPage({
               const hasNotes = (rubric?.content ?? "").trim().length > 0;
               return (
                 <div key={c}>
+                  {/* A criterion with no rows yet can start from the class's confirmed
+                      guide: the general descriptors, to adapt to this task. */}
+                  {descriptors.filter((d) => d.criterion === c).length === 0 &&
+                    guideRowsFor(c) > 0 && (
+                      <form
+                        action={fillDescriptorsFromGuideAction.bind(null, assessmentId, c)}
+                        className="mb-3 flex flex-wrap items-center gap-3 rounded-md border border-blue-200 bg-blue-50 px-4 py-3"
+                      >
+                        <p className="min-w-0 flex-1 text-sm text-blue-900">
+                          Criterion {c} has no descriptors yet. Your subject guide has {guideRowsFor(c)} for
+                          it, one per strand per level band. They are the general ones: adapt them to this
+                          task once they are in.
+                        </p>
+                        <SubmitButton
+                          pendingLabel="Adding…"
+                          className="rounded-md bg-blue-600 px-3 py-2 text-sm font-medium text-white hover:bg-blue-700"
+                        >
+                          Use the guide&rsquo;s descriptors
+                        </SubmitButton>
+                      </form>
+                    )}
                   <RubricDescriptorEditor
                     criterion={c}
                     descriptors={descriptors.filter((d) => d.criterion === c)}
@@ -543,15 +723,19 @@ export default async function AssessmentSetupPage({
                   {/* The free-text rubric predates the descriptors and now plays a smaller
                       part: notes the table cannot hold. Open when something is written in
                       it, tucked away when there is nothing to see. */}
-                  <details className="mt-2" open={hasNotes || undefined}>
+                  <details className="mt-2" open={hasNotes || project || undefined}>
                     <summary className="cursor-pointer text-xs text-slate-500 hover:text-slate-700">
-                      Extra notes for Criterion {c} (optional)
+                      {project && !wordingFor(subjectKey).mathematics
+                        ? `How Criterion ${c} is judged from the files (needed)`
+                        : `Extra notes for Criterion ${c} (optional)`}
                     </summary>
                     <div className="mt-2 space-y-1">
                       <p className="text-xs text-slate-500">
-                        Anything the descriptors do not say — how you read a command term for this
-                        task, what you will accept as verification. The grader sees it alongside
-                        them, and the descriptors win where the two disagree.
+                        {project && !wordingFor(subjectKey).mathematics
+                          ? `Where in the students' files Criterion ${c} shows, and what you look for there — e.g. "the method section of the report: a testable question, controlled variables, a safe method"; "the data sheet: processed data with units and uncertainties". The grader has no built-in idea of this for your subject, so it reads this beside the descriptors. The descriptors win where the two disagree.`
+                          : project
+                          ? `What Criterion ${c} looks for in this project that the rubric doesn't spell out — e.g. "check APR vs APY and the monthly rate", "the audience is the client, not the teacher". The grader's own guidance is general; this is where the unit's specifics go. The descriptors win where the two disagree.`
+                          : "Anything the descriptors do not say — how you read a command term for this task, what you will accept as verification. The grader sees it alongside them, and the descriptors win where the two disagree."}
                       </p>
                       <NotesForm
                         action={saveRubric.bind(null, assessmentId, c)}

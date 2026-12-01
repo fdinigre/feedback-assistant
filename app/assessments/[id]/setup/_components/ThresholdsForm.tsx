@@ -1,5 +1,6 @@
 "use client";
 
+import { SavedNote } from "@/app/_components/SavedNote";
 import { useActionState } from "react";
 import { saveThresholds, type FormState } from "@/lib/assessment/actions";
 import type { LevelThresholdRow } from "@/lib/types";
@@ -49,6 +50,7 @@ export function ThresholdsForm({
       >
         {pending ? "Saving…" : "Save thresholds"}
       </button>
+      <SavedNote pending={pending} error={state.error} />
     </form>
   );
 }

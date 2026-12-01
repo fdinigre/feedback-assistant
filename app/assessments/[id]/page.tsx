@@ -1,6 +1,10 @@
+import { SubmitButton } from "@/app/_components/SubmitButton";
+import { AssessmentSteps } from "./_components/AssessmentSteps";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { getAssessment, getClass, listQuestions, listSubmissions } from "@/lib/db/queries";
+import { setAssessmentUnit } from "@/lib/assessment/actions";
+import { listClassUnits, unitOfAssessment } from "@/lib/assessment/unit";
 import { DeleteAssessmentButton } from "./_components/DeleteAssessmentButton";
 import { isFmTest } from "@/lib/assessment/course";
 import { computeCompleteness, displayStatus } from "@/lib/assessment/completeness";
@@ -59,7 +63,8 @@ export default async function AssessmentDetailPage({
               </>
             ) : (
               <>
-                {classLabel} · Grade {assessment.grade} · Criteria{" "}
+                {classLabel} · Grade {assessment.grade} ·{" "}
+                {assessment.assessment_type === "project" ? "Project · Criteria " : "Criteria "}
                 {assessment.criteria.join(", ")} · {assessment.date ?? "No date set"}
               </>
             )}
@@ -69,6 +74,8 @@ export default async function AssessmentDetailPage({
           {displayStatus(assessment)}
         </span>
       </div>
+
+      <AssessmentSteps assessmentId={assessmentId} />
 
       <div className="mt-6 flex gap-3">
         <Link
@@ -91,6 +98,8 @@ export default async function AssessmentDetailPage({
           />
         </div>
       </div>
+
+      <UnitField assessment={assessment} />
 
       {isDp && <DpSummary assessment={assessment} assessmentId={assessmentId} />}
 
@@ -119,6 +128,49 @@ export default async function AssessmentDetailPage({
         )}
       </div>
     </div>
+  );
+}
+
+/**
+ * Which unit this task belongs to, so a student's learning-target mastery is read
+ * one unit at a time. Filled from the class plan by date until it is set here.
+ */
+function UnitField({ assessment }: { assessment: NonNullable<ReturnType<typeof getAssessment>> }) {
+  const current = unitOfAssessment(assessment);
+  const suggestions = assessment.class_id != null ? listClassUnits(assessment.class_id) : [];
+  const listId = `units-${assessment.id}`;
+  return (
+    <form
+      action={setAssessmentUnit.bind(null, assessment.id)}
+      className="mt-6 flex flex-wrap items-center gap-3 rounded-md border border-slate-200 p-4"
+    >
+      <label htmlFor={listId + "-input"} className="text-sm font-semibold text-slate-900">
+        Unit
+      </label>
+      <input
+        id={listId + "-input"}
+        name="unit"
+        list={listId}
+        defaultValue={assessment.unit ?? ""}
+        placeholder={current.unit ?? "No unit set"}
+        className="w-64 rounded-md border border-slate-300 px-3 py-1.5 text-sm focus:border-slate-500 focus:outline-none"
+      />
+      <datalist id={listId}>
+        {suggestions.map((u) => (
+          <option key={u} value={u} />
+        ))}
+      </datalist>
+      <SubmitButton pendingLabel="Working…" className="rounded-md border border-slate-300 px-3 py-1.5 text-sm font-medium hover:bg-slate-50">
+        Save
+      </SubmitButton>
+      <p className="text-xs text-slate-500">
+        {current.source === "plan"
+          ? `Read from the class plan by date: ${current.unit}. Set it here if that is wrong.`
+          : current.source === "set"
+            ? "Used to group this task's learning targets on each student's page."
+            : "Not set, and the class plan has no unit on this date. Learning targets from this task are listed under \u201cNo unit set\u201d."}
+      </p>
+    </form>
   );
 }
 

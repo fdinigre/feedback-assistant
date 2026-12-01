@@ -1,24 +1,27 @@
-// The practice prompt for the student's maths gem: what the report asks the AI to
-// write, and how it is attached to the student's Toddle comment. No server imports:
-// the outputs panels copy the comment with it, and the exports print it.
+// The "Ask AI for practice" prompt: what the report asks the AI to write, whether
+// a class wants it, and the heading it is printed under. No server imports: the
+// outputs panels and the exports use it.
 //
-// The students have a Gemini gem set up as a maths study helper. The prompt is
-// something they paste into it so the gem drills them on their own next steps —
-// built from their actual mistakes on this paper, in their own voice.
+// The prompt is something the student pastes into an AI study helper (her maths
+// students have a Gemini gem) so it drills them on their own next steps, built
+// from their actual mistakes, in their own voice. It is its own text, copied on
+// its own: it goes somewhere other than the Toddle comment.
+
+import { getSubject } from "@/lib/profiles/subjects";
+
+/** The heading it sits under in the exports. Under 60 characters, ending in a colon, so the Toddle export reads it as a heading. */
+export const PRACTICE_PROMPT_HEADING = "Ask AI for practice — paste this into your AI helper:";
 
 /**
- * The heading the prompt sits under, at the end of the Toddle comment. Kept to 60
- * characters so the Toddle export reads it as a section heading, like "Your next steps:".
+ * Whether reports for this class carry the prompt: the teacher's choice when she
+ * has made one, else on for mathematics (as it always was) and off for other subjects.
  */
-export const GEM_PROMPT_HEADING = "Practise with your gem — copy everything below into it:";
-
-/** The student's Toddle comment with the gem prompt after it, when there is one. */
-export function withGemPrompt(toddleReport: string, gemPrompt: string | undefined): string {
-  const report = toddleReport.trim();
-  const gem = (gemPrompt ?? "").trim();
-  if (!gem) return report;
-  if (!report) return `${GEM_PROMPT_HEADING}\n\n${gem}`;
-  return `${report}\n\n${GEM_PROMPT_HEADING}\n\n${gem}`;
+export function practicePromptOn(
+  cls: { practice_prompt?: "on" | "off" | null; subject?: string | null } | null | undefined
+): boolean {
+  if (cls?.practice_prompt === "on") return true;
+  if (cls?.practice_prompt === "off") return false;
+  return getSubject(cls?.subject)?.mathematics ?? true;
 }
 
 /**
@@ -58,3 +61,29 @@ export function gemPromptRule(studentLabel: string): string {
 
 /** The field's line in the JSON shape both report prompts ask for. */
 export const GEM_PROMPT_JSON_FIELD = `"gemPrompt": "<the prompt in the student's voice, as rule 7 describes>",`;
+
+
+/**
+ * The writing rule for the prompt. Mathematics keeps the gem rule above word for
+ * word; another subject gets the same shape, about an AI study helper and its own work.
+ */
+export function practicePromptRule(studentLabel: string, mathematics: boolean): string {
+  if (mathematics) return gemPromptRule(studentLabel);
+  return `7. Practice prompt: the student uses an AI study helper (such as the one their school approves). Write a prompt the
+   student will copy into it, so the helper helps them act on "Your next steps" from the Toddle report. Write it in the
+   STUDENT's own voice ("I", "me"), plain language, as ONE string with line breaks, roughly 130-220 words:
+   - Start with who they are and what happened: "I'm ${studentLabel}. On my task on <the topic> I ..." Say concretely
+     what went wrong, as patterns the helper can recreate, drawn from the grading evidence above. Real mistakes from
+     this work, never invented ones. No question numbers, no scores, marks, levels or grades.
+   - Then a numbered list with ONE item per next step, in the same order. Like the next steps, these are skills for
+     the student's NEXT assessments: start with practice like the parts of this task that went wrong, then the same
+     skill in other contexts, so it carries over. For each, say what to practise and the habit to build into it, in
+     plain words. Where a step says which kind of task it is for, keep that.
+   - Never invent a name for a technique or drill, and never ask the helper to make the student say or repeat a
+     phrase. Explain any subject word the student may not know in a few words.
+   - Then how to run the session: one task at a time; wait for my answer; point to the first thing that needs fixing
+     rather than giving the answer; give a hint if I'm stuck; show a full model answer only after two tries; finish
+     with a short summary of what I should still practise.
+   - Never include any name — not the student's, not {{NAME}}, not the teacher's — nor the school or class.
+   - Never ask the helper to do the student's homework or assessed work for them.`;
+}

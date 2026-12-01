@@ -14,6 +14,8 @@ export type FeedbackTarget = {
   location: string;
   visible: boolean; // shown with the current edits (a dismissed finding or a "not evident" item is not)
   label: string; // short text for the highlight's tooltip
+  /** A box the teacher drew, placed as it is rather than found by its words. */
+  box?: { page: number; box: [number, number, number, number] };
 };
 
 /** Highlighter colours, shared by the on-screen viewer and the annotated PDF. They differ in lightness as well as hue. */
@@ -29,6 +31,7 @@ export const CATEGORY_STYLE: Record<TargetCategory, { rgb: [number, number, numb
 export const evidenceId = (criterion: string, i: number) => `ev-${criterion}-${i}`;
 export const checklistId = (itemId: string) => `ck-${itemId}`;
 export const mathId = (i: number) => `math-${i}`;
+export const ownId = (criterion: string, id: string) => `own-${criterion}-${id}`;
 /** The DOM id of the note for a target. */
 export const noteDomId = (targetId: string) => `fb-${targetId}`;
 
@@ -39,8 +42,21 @@ export function feedbackTargets(fb: IaDraftFeedback | null | undefined): Feedbac
     const cat = c.criterion as TargetCategory;
     (c.evidence ?? []).forEach((e, i) => {
       if (e.quote?.trim())
-        out.push({ id: evidenceId(c.criterion, i), category: cat, quote: e.quote, location: e.location, visible: true, label: `${c.criterion} · ${e.why ?? "evidence"}` });
+        out.push({ id: evidenceId(c.criterion, i), category: cat, quote: e.quote, location: e.location, visible: !e.removed, label: `${c.criterion} · ${e.why ?? "evidence"}` });
     });
+    for (const h of c.ownHighlights ?? []) {
+      const box = h.box && h.page ? { page: h.page, box: h.box } : undefined;
+      if (!box && !h.quote?.trim()) continue;
+      out.push({
+        id: ownId(c.criterion, h.id),
+        category: cat,
+        quote: box ? "" : h.quote ?? "",
+        location: h.location ?? "",
+        visible: true,
+        label: `${c.criterion} · yours · ${h.kind === "issue" ? "to fix" : "strength"}: ${h.comment}`,
+        ...(box ? { box } : {}),
+      });
+    }
     for (const m of c.checklist ?? []) {
       if (!m.quote?.trim()) continue;
       const status: IaChecklistStatus = m.teacherStatus ?? m.status ?? "not_evident";

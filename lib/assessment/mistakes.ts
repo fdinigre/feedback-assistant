@@ -1,16 +1,17 @@
 import "server-only";
 
 import {
-  getStudent,
   hasErrorTags,
   hasSkillTags,
   listErrorTags,
   listQuestions,
   listSkillTags,
   listSubmissions,
+  getStudentShown,
 } from "@/lib/db/queries";
-import { MECHANISMS } from "@/lib/errors/taxonomy";
+import { mistakeCategoryDefs } from "@/lib/db/mistake-categories";
 import { CORE_SKILLS } from "@/lib/errors/core-skills";
+import { allTargets } from "@/lib/db/skill-targets";
 
 /**
  * What the mistake sorting found across one assessment's papers, for the class
@@ -47,6 +48,8 @@ export type AssessmentMistakes = {
   sortedPapers: number;
   kinds: MistakeRow[];
   skills: MistakeRow[];
+  /** Prior-knowledge learning targets the marking notes were matched to. */
+  targets: MistakeRow[];
   /** The questions any mistake fell on, in the paper's order. */
   columns: { id: number; number: string }[];
   /** Mistake kind -> question id -> who made it there. */
@@ -101,7 +104,7 @@ export function computeAssessmentMistakes(assessmentId: number): AssessmentMista
   const sorted = graded.filter((s) => hasErrorTags(s.id) || hasSkillTags(s.id));
   const papers = sorted.map((s) => ({
     submissionId: s.id,
-    name: getStudent(s.student_id as number)?.name ?? `Paper ${s.id}`,
+    name: getStudentShown(s.student_id as number)?.name ?? `Paper ${s.id}`,
   }));
 
   const errorTags = new Map(papers.map((p) => [p.submissionId, listErrorTags(p.submissionId)]));
@@ -109,13 +112,23 @@ export function computeAssessmentMistakes(assessmentId: number): AssessmentMista
     papers,
     (id) => (errorTags.get(id) ?? []).map((t) => ({ question_id: t.question_id, key: t.mechanism, quote: t.quote })),
     numberOf,
-    MECHANISMS
+    mistakeCategoryDefs()
   );
   const skills = tally(
     papers,
     (id) => listSkillTags(id).map((t) => ({ question_id: t.question_id, key: t.skill, quote: t.quote })),
     numberOf,
     CORE_SKILLS
+  );
+
+  const targets = tally(
+    papers,
+    (id) =>
+      listSkillTags(id)
+        .filter((t) => t.target && t.target !== "other" && t.target !== "topic")
+        .map((t) => ({ question_id: t.question_id, key: t.target as string, quote: t.quote })),
+    numberOf,
+    allTargets().map((t) => ({ id: t.id, name: t.statement }))
   );
 
   const grid: Record<string, Record<number, MistakeGridCell>> = {};
@@ -134,6 +147,7 @@ export function computeAssessmentMistakes(assessmentId: number): AssessmentMista
     sortedPapers: sorted.length,
     kinds,
     skills,
+    targets,
     columns: questions.filter((q) => used.has(q.id)).map((q) => ({ id: q.id, number: q.number })),
     grid,
   };

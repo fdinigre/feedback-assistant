@@ -3,8 +3,8 @@ import {
   getApplicableMarkingInstructions,
   getAssessment,
   getDpResult,
+  getProjectWork,
   getReport,
-  getStudent,
   getSubmission,
   listCriterionLevels,
   listDescriptorChecks,
@@ -12,15 +12,21 @@ import {
   listGradings,
   listQuestions,
   listTranscripts,
+  getStudentShown,
+  getPaperAnnotations,
 } from "@/lib/db/queries";
 import { computeSubmissionNav } from "@/lib/submissions/nav";
-import { questionsForStudent } from "@/lib/assessment/course";
+import { isProject, questionsForStudent } from "@/lib/assessment/course";
 import { listWaitingDifferencesForSubmission } from "@/lib/marks-import/pending";
 import { listDpGradings } from "@/lib/submissions/dp-grading";
 import { warningsWithoutMissingNameMask } from "@/lib/intake/batch";
 import { ReviewClient } from "./_components/ReviewClient";
 import { DpReviewClient } from "./_components/DpReviewClient";
+import { ProjectReviewClient } from "./_components/ProjectReviewClient";
+import { submissionFileTabs } from "@/lib/intake/file-tabs";
 import { MarkingNotes } from "./_components/MarkingNotes";
+import { AnnotatedPaperPanel } from "./_components/AnnotatedPaperPanel";
+import { annotateBlock } from "@/lib/pipeline/annotate";
 
 export const dynamic = "force-dynamic";
 
@@ -87,7 +93,7 @@ export default async function SubmissionReviewPage({
         }
       : submission;
 
-  const student = submission.student_id ? (getStudent(submission.student_id) ?? null) : null;
+  const student = submission.student_id ? (getStudentShown(submission.student_id) ?? null) : null;
   // A modified student sits the modified variant of the paper.
   const questions = questionsForStudent(listQuestions(assessment.id), student);
   const transcripts = listTranscripts(submission.id);
@@ -97,6 +103,9 @@ export default async function SubmissionReviewPage({
 
   // Marks on the teacher's uploaded sheet that the app disagrees with, still to decide.
   const sheetDifferences = listWaitingDifferencesForSubmission(assessment.id, submission.id);
+
+  // Everything the student handed in, one tab per file (a plain scan has just one).
+  const fileTabs = await submissionFileTabs(reviewed);
 
   if (assessment.programme === "DP") {
     const dpGradings = listDpGradings(submission.id);
@@ -120,6 +129,7 @@ export default async function SubmissionReviewPage({
           sheetDifferences={sheetDifferences}
           report={report}
           nav={nav}
+                    fileTabs={fileTabs}
         />
       </div>
     );
@@ -129,6 +139,27 @@ export default async function SubmissionReviewPage({
   const criterionLevels = listCriterionLevels(submission.id);
   const rubricDescriptors = listRubricDescriptors(assessment.id);
   const descriptorChecks = listDescriptorChecks(submission.id);
+
+  // A project: no questions and no transcript, so a page of its own.
+  if (isProject(assessment)) {
+    return (
+      <div className="space-y-4">
+        <MarkingNotes assessmentId={assessment.id} programme={assessment.programme} applicable={markingNotes} />
+        <ProjectReviewClient
+          submission={reviewed}
+          assessment={assessment}
+          student={student}
+          work={getProjectWork(submission.id) ?? null}
+          criterionLevels={criterionLevels}
+          rubricDescriptors={rubricDescriptors}
+          descriptorChecks={descriptorChecks}
+          report={report}
+          nav={nav}
+          fileTabs={fileTabs}
+        />
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-4">
@@ -150,6 +181,13 @@ export default async function SubmissionReviewPage({
       sheetDifferences={sheetDifferences}
       report={report}
       nav={nav}
+            fileTabs={fileTabs}
+      />
+      <AnnotatedPaperPanel
+        submissionId={submission.id}
+        pageCount={submission.page_count ?? 0}
+        initial={getPaperAnnotations(submission.id)?.annotations ?? null}
+        blocked={annotateBlock(assessment, submission)}
       />
     </div>
   );

@@ -13,8 +13,25 @@ import {
 } from "@/lib/db/queries";
 import { getForbiddenNames, scrubOutput } from "@/lib/pipeline/guards";
 import { runClaudeJson } from "@/lib/pipeline/run";
-import { isMechanismId, mechanismPromptBlock } from "@/lib/errors/taxonomy";
-import { coreSkillPromptBlock, isCoreSkillId } from "@/lib/errors/core-skills";
+import { listMistakeCategories, mistakeCategoryPromptBlock } from "@/lib/db/mistake-categories";
+import {
+  PRIOR_KNOWLEDGE_SKILL_IDS,
+  coreSkillPromptBlock,
+  isCoreSkillId,
+} from "@/lib/errors/core-skills";
+import { targetPromptBlock } from "@/lib/errors/skill-targets";
+import { isHandMark } from "@/lib/marks-import/labels";
+import { subjectKeyOf } from "@/lib/profiles/assessment-subject";
+import { wordingFor } from "@/lib/profiles/marking";
+import {
+  TARGET_OTHER,
+  TARGET_TOPIC,
+  allTargets,
+  findOrCreateSuggestion,
+  getSuggestion,
+  getTarget,
+  listSuggestions,
+} from "@/lib/db/skill-targets";
 
 /**
  * Labels the questions that lost marks on one paper against the closed list of
@@ -42,6 +59,7 @@ function candidates(submissionId: number): Candidate[] {
     if (!question) continue;
     const c = grading.content as unknown as {
       finalPoints?: number | null;
+      proposedPoints?: number;
       conservativePoints?: number;
       evidence?: string;
       subparts?: {
@@ -63,10 +81,12 @@ function candidates(submissionId: number): Candidate[] {
       continue;
     }
 
-    const awarded = c.finalPoints ?? c.conservativePoints ?? 0;
+    const awarded = c.finalPoints ?? c.proposedPoints ?? c.conservativePoints ?? 0;
     if (awarded >= question.max_points) continue;
     const evidence = (c.evidence ?? "").trim();
     if (evidence.length < 40) continue;
+    // A mark the teacher entered by hand carries no account of what went wrong.
+    if (isHandMark(evidence)) continue;
     out.push({ questionId: question.id, number: question.number, evidence });
   }
   return out;
@@ -89,7 +109,12 @@ export async function classifyErrors(
   submissionId: number,
   { skillsOnly = false }: { skillsOnly?: boolean } = {}
 ): Promise<ClassifyResult> {
-  const items = candidates(submissionId);
+  // The core skills and their targets are a mathematics list (earlier-years
+  // maths). A class in another subject is sorted by kind of mistake only.
+  const forSubject = getSubmission(submissionId);
+  const forAssessment = forSubject ? getAssessment(forSubject.assessment_id) : null;
+  const maths = wordingFor(forAssessment ? subjectKeyOf(forAssessment) : null).mathematics;
+  const items = maths || !skillsOnly ? candidates(submissionId) : [];
   if (items.length === 0) {
     if (!skillsOnly) {
       replaceErrorTags(submissionId, []);
@@ -114,18 +139,43 @@ export async function classifyErrors(
     )
     .join("\n\n");
 
-  const prompt = `Below is the marking evidence for the questions that lost marks on one
+  const targets = allTargets();
+  const openSuggestions = listSuggestions("open");
+  const suggestionBlock = openSuggestions.length
+    ? `\n   Slips already suggested and waiting for the teacher (use one as the target, written "suggestion:<number>",
+   when it is the same slip, so repeats are counted together):\n${openSuggestions
+     .map((x) => `     suggestion:${x.id}  [${x.skill}]  ${x.statement}`)
+     .join("\n")}\n`
+    : "";
+
+  const mathsPrompt = `Below is the marking evidence for the questions that lost marks on one
 ${assessment?.title ?? "assessment"} paper. Each passage explains why marks were not awarded.
 
 Label each one twice.
 
 1. "tags": the kinds of mistake it describes — HOW it went wrong — using ONLY these ids:
 
-${mechanismPromptBlock()}
+${mistakeCategoryPromptBlock()}
 
 2. "skills": the core skill it went wrong IN — WHAT broke down — using ONLY these ids:
 
 ${coreSkillPromptBlock()}
+
+   and, for each skill, the ONE fixed learning target that names the habit to build. The targets, by
+   skill, are:
+
+${targetPromptBlock(targets)}
+${suggestionBlock}
+   For each skill label give "target" as exactly one of:
+   - a target id from the list above (its skill then overrides the one you named, so name the
+     closest skill and let the target settle it);
+   - "other", with a "proposal", when it is a genuine slip in earlier-years maths (arithmetic,
+     algebra, using formulas, reading an applied problem) that no target above describes. The
+     proposal is ONE sentence starting "I can", in correct mathematical language a 14-year-old can
+     read, naming what to do right. Never stretch a target to cover a slip it does not describe;
+     "other" is the right answer when nothing fits;
+   - leave "target" out for skills that have no targets (graphing, units, rounding, notation,
+     calculator, moving between representations) unless one of the targets above does describe it.
 
 A slip can carry both (a lost minus sign is lost-minus-sign AND integers-signs). Many carry only
 one: a missing reason is a mechanism with no skill, and a fraction mis-simplified may fit no
@@ -158,14 +208,43 @@ ${block}
 Return ONLY strict JSON:
 { "questions": [ { "questionId": <number>,
     "tags": [ { "mechanism": "<id>", "quote": "<verbatim phrase>" } ],
-    "skills": [ { "skill": "<id>", "quote": "<verbatim phrase>" } ] } ] }
+    "skills": [ { "skill": "<id>", "target": "<target id | other>", "proposal": "<I can ... only when other>",
+                  "quote": "<verbatim phrase>" } ] } ] }
+No prose, no code fences.`;
+
+  const prompt = maths
+    ? mathsPrompt
+    : `Below is the marking evidence for the questions that lost marks on one
+${assessment?.title ?? "assessment"} paper. Each passage explains why marks were not awarded.
+
+Label each one with the kinds of mistake it describes, using ONLY these ids:
+
+${mistakeCategoryPromptBlock()}
+
+Rules:
+- Use the id exactly. Never invent one. If nothing in the list fits, return no tags for that
+  question — an empty list is a correct answer and much better than a near miss.
+- A question may carry more than one id, but only where the passage really describes more than
+  one mistake. Two or three is plenty; do not label everything with everything.
+- Do NOT tag a question for being blank, unattempted, illegible or crossed out. Those are counted
+  elsewhere. If the passage is only about those, return no tags for it.
+- For each id you use, quote the shortest phrase FROM THE PASSAGE that justifies it, verbatim.
+- "questionId" must be the number after ref=, NOT the question number printed beside it and NOT a
+  position in this list. They are different numbers and only ref= identifies the passage.
+
+EVIDENCE:
+${block}
+
+Return ONLY strict JSON:
+{ "questions": [ { "questionId": <number>,
+    "tags": [ { "mechanism": "<id>", "quote": "<verbatim phrase>" } ] } ] }
 No prose, no code fences.`;
 
   const parsed = await runClaudeJson<{
     questions?: {
       questionId?: number;
       tags?: { mechanism?: string; quote?: string }[];
-      skills?: { skill?: string; quote?: string }[];
+      skills?: { skill?: string; target?: string; proposal?: string; quote?: string }[];
     }[];
   }>({
     purpose: "error-tags",
@@ -176,6 +255,7 @@ No prose, no code fences.`;
     model: "haiku",
   });
 
+  const categoryIds = new Set(listMistakeCategories().map((c) => c.id));
   const known = new Set(items.map((i) => i.questionId));
   // It still sometimes answers with the question number rather than the ref, so
   // accept that where it is unambiguous rather than silently dropping the paper
@@ -186,7 +266,13 @@ No prose, no code fences.`;
     byNumber.set(key, byNumber.has(key) ? -1 : i.questionId);
   }
   const tags: { question_id: number; mechanism: string; quote: string }[] = [];
-  const skills: { question_id: number; skill: string; quote: string }[] = [];
+  const skills: {
+    question_id: number;
+    skill: string;
+    quote: string;
+    target?: string | null;
+    suggestion_id?: number | null;
+  }[] = [];
   for (const q of parsed.questions ?? []) {
     if (typeof q.questionId !== "number") continue;
     const resolved = known.has(q.questionId)
@@ -194,19 +280,57 @@ No prose, no code fences.`;
       : (byNumber.get(String(q.questionId)) ?? -1);
     if (resolved < 0) continue;
     for (const tag of q.tags ?? []) {
-      if (!isMechanismId(tag.mechanism)) continue;
+      if (typeof tag.mechanism !== "string" || !categoryIds.has(tag.mechanism)) continue;
       tags.push({
         question_id: resolved,
         mechanism: tag.mechanism,
         quote: scrubOutput(String(tag.quote ?? ""), forbiddenNames).text.slice(0, 300),
       });
     }
-    for (const tag of q.skills ?? []) {
-      if (!isCoreSkillId(tag.skill)) continue;
+    for (const tag of maths ? (q.skills ?? []) : []) {
+      const quote = scrubOutput(String(tag.quote ?? ""), forbiddenNames).text.slice(0, 300);
+      const named = isCoreSkillId(tag.skill) ? String(tag.skill) : null;
+      const picked = typeof tag.target === "string" ? tag.target.trim() : "";
+
+      // A fixed (or approved) target: it settles the skill too.
+      const target = picked ? getTarget(picked) : undefined;
+      if (target) {
+        skills.push({ question_id: resolved, skill: target.skill, quote, target: target.id });
+        continue;
+      }
+      // Already suggested and waiting: join that count.
+      const waiting = picked.startsWith("suggestion:") ? getSuggestion(Number(picked.slice(11))) : undefined;
+      if (waiting && waiting.status === "open") {
+        skills.push({
+          question_id: resolved,
+          skill: waiting.skill,
+          quote,
+          target: TARGET_OTHER,
+          suggestion_id: waiting.id,
+        });
+        continue;
+      }
+      if (!named) continue;
+      // A genuine slip no target describes: a suggestion for the teacher, not a forced fit.
+      const proposal = scrubOutput(String(tag.proposal ?? ""), forbiddenNames).text.trim();
+      if (picked === TARGET_OTHER && /^I can /.test(proposal) && PRIOR_KNOWLEDGE_SKILL_IDS.has(named)) {
+        const suggestion = findOrCreateSuggestion(named, proposal.slice(0, 240));
+        skills.push({
+          question_id: resolved,
+          skill: named,
+          quote,
+          target: TARGET_OTHER,
+          suggestion_id: suggestion.id,
+        });
+        continue;
+      }
+      // A skill with no targets (graphing, units...) is not tracked as a target; a
+      // prior-knowledge skill with no usable target stays unmatched for the next pass.
       skills.push({
         question_id: resolved,
-        skill: tag.skill,
-        quote: scrubOutput(String(tag.quote ?? ""), forbiddenNames).text.slice(0, 300),
+        skill: named,
+        quote,
+        target: PRIOR_KNOWLEDGE_SKILL_IDS.has(named) ? null : TARGET_TOPIC,
       });
     }
   }

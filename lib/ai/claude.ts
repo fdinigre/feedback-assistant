@@ -2,6 +2,7 @@ import "server-only";
 
 import { spawn } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { insertAiRequest, updateAiRequestResponse } from "@/lib/db/queries";
 import { nameRegex } from "@/lib/pipeline/guards";
@@ -111,6 +112,33 @@ export type RunClaudeOptions = {
 };
 
 /**
+ * The agent's whole world for one call: a new, empty folder holding copies of the
+ * page images it is meant to read and nothing else, under neutral names.
+ *
+ * The CLI may read any file in the folder it runs in. It used to run in the app's
+ * own folder, where the unmasked page 1, the original PDFs and the database sit
+ * beside the masked page it was told to read — kept from them by instruction
+ * only. Run here, they are simply not there. (The Gemini adapter always did this.)
+ */
+export function prepareClaudeWorkspace(imagePaths: string[]): { workspace: string; pages: string[] } {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "feedback-assistant-ai-"));
+  const pages = imagePaths.map((src, i) => {
+    const dest = path.join(workspace, `page-${i + 1}${path.extname(src).toLowerCase()}`);
+    fs.copyFileSync(src, dest);
+    return dest;
+  });
+  return { workspace, pages };
+}
+
+/** The CLI arguments for one call. Reading is allowed only when there are pages to read, and no folder is added. */
+export function claudeArgs(model: string | undefined, hasImages: boolean): string[] {
+  const args = ["-p", "--output-format", "text"];
+  if (model) args.push("--model", model);
+  if (hasImages) args.push("--allowedTools", "Read");
+  return args;
+}
+
+/**
  * Runs a prompt through the user's Claude subscription via the headless `claude` CLI.
  * No Anthropic API key and no @anthropic-ai/sdk are used — this shells out to the
  * locally installed CLI, which authenticates via the user's existing subscription.
@@ -141,11 +169,14 @@ export async function runClaude(opts: RunClaudeOptions): Promise<string> {
   const promptFile = path.join(AI_LOG_DIR, `${baseName}-prompt.txt`);
   const responseFile = path.join(AI_LOG_DIR, `${baseName}-response.txt`);
 
-  // Images aren't uploaded directly — the CLI is told to Read them from disk itself,
-  // so the absolute paths (already privacy-checked above) are woven into the prompt text.
+  // Images aren't uploaded directly — the CLI is told to Read them from disk itself.
+  // It reads copies in a folder of its own (see prepareClaudeWorkspace), so the
+  // paths woven into the prompt name that folder, not the app's data.
+  const { workspace, pages } = prepareClaudeWorkspace(imagePaths);
+  try {
   const fullPrompt =
-    imagePaths.length > 0
-      ? `${prompt}\n\n${imagePaths.map((p) => `Read the image file at ${p}`).join("\n")}`
+    pages.length > 0
+      ? `${prompt}\n\n${pages.map((p) => `Read the image file at ${p}`).join("\n")}`
       : prompt;
 
   // 2. Log the full prompt + record the ai_requests row BEFORE spawning anything.
@@ -153,18 +184,14 @@ export async function runClaude(opts: RunClaudeOptions): Promise<string> {
   const aiRequest = insertAiRequest({ purpose, prompt_file: promptFile });
 
   // 3. Spawn the headless CLI with the prompt on stdin.
-  const args = ["-p", "--output-format", "text"];
-  if (model) args.push("--model", model);
-  if (imagePaths.length > 0) {
-    args.push("--allowedTools", "Read");
-    args.push("--add-dir", path.join(process.cwd(), "data"));
-  }
+  const args = claudeArgs(model, pages.length > 0);
 
   const childEnv = cleanClaudeEnv();
 
   const response = await new Promise<string>((resolve, reject) => {
     const child = spawn(CLAUDE_BIN, args, {
-      cwd: process.cwd(),
+      // Every call, with or without pages: the CLI can read the folder it runs in.
+      cwd: workspace,
       env: childEnv,
     });
 
@@ -213,13 +240,20 @@ export async function runClaude(opts: RunClaudeOptions): Promise<string> {
         const detail = stderr.trim() || stdout.trim() || "(no output)";
         // Auth/login problems are the common case on a fresh machine — give a clear fix.
         const isAuth = /login|log ?in|auth|oauth|unauthor|credential|session|sign ?in/i.test(detail);
+        // A usage limit is not a sign-in problem, and "session limit" used to be
+        // reported as one — sending the teacher to sign in again for nothing.
+        const isLimit = /usage limit|session limit|rate limit|limit reached|hit your limit|quota|resets? (at|in)\b/i.test(detail);
+        const said = detail.replace(/\s+/g, " ").slice(0, 300);
         reject(
           new Error(
-            isAuth
-              ? "AI is unavailable: the 'claude' command isn't signed in on this computer. " +
-                "In Terminal, run  ~/.local/bin/claude auth login  and sign in once — then try again, " +
-                "or switch to Gemini in Settings → AI. Everything else works without it."
-              : `AI is unavailable: the 'claude' command failed (exit ${code}). Details: ${detail}`
+            isLimit
+              ? "Claude's usage limit has been reached on this account, so nothing was read or marked. " +
+                `Try again once it resets, or switch to Gemini in Settings → AI. Claude said: ${said}`
+              : isAuth
+                ? "AI is unavailable: the 'claude' command isn't signed in on this computer. " +
+                  "In Terminal, run  ~/.local/bin/claude auth login  and sign in once — then try again, " +
+                  `or switch to Gemini in Settings → AI. Everything else works without it. Claude said: ${said}`
+                : `AI is unavailable: the 'claude' command failed (exit ${code}). Details: ${detail}`
           )
         );
         return;
@@ -236,4 +270,7 @@ export async function runClaude(opts: RunClaudeOptions): Promise<string> {
   updateAiRequestResponse(aiRequest.id, responseFile);
 
   return response;
+  } finally {
+    fs.rmSync(workspace, { recursive: true, force: true });
+  }
 }

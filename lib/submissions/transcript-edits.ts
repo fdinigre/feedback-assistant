@@ -30,7 +30,26 @@ export function editStepText(t: TranscriptQuestion, stepIndex: number, text: str
     }
     return f;
   });
-  return { ...t, steps, illegible };
+  // A question the AI called blank stops being blank once the teacher has typed
+  // something for it; one that was never blank is left alone.
+  const blank = t.blank ? steps.every((step) => step.text.trim() === "") : t.blank;
+  return { ...t, steps, illegible, blank };
+}
+
+/** A question with nothing read for it yet: what the teacher starts from when she types the working herself. */
+export function emptyTranscript(questionNumber: string): TranscriptQuestion {
+  return { questionNumber, steps: [], illegible: [], blank: true };
+}
+
+/**
+ * One more line for the teacher to type into. This is the way in when the AI read
+ * no work for a question that has some — it called the question blank, or missed a
+ * line — which used to be fixable only by transcribing the whole paper again. The
+ * line is hers, so it is not a doubtful reading; the question stays "blank" until
+ * something is typed (editStepText), so an empty line left behind changes nothing.
+ */
+export function addStep(t: TranscriptQuestion): TranscriptQuestion {
+  return { ...t, steps: [...t.steps, { text: "", confident: true }] };
 }
 
 /**

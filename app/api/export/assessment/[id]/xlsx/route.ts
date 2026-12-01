@@ -12,6 +12,8 @@ import {
 import { pickFinal, sumQuestionMarks } from "@/lib/submissions/dp-calc";
 import { listDpGradings } from "@/lib/submissions/dp-grading";
 import type { AssessmentRow } from "@/lib/types";
+import { aiOtherLevel, effectiveLevel, effectivePoints } from "@/lib/assessment/ai-default";
+import { defaultsToProposed } from "@/lib/assessment/ai-default";
 
 export const runtime = "nodejs";
 
@@ -98,7 +100,7 @@ export async function GET(
       const content = gradingByQuestion.get(q.id);
       if (!content) return null;
       // Conservative pass as the default (benchmark: closer to the teacher's marks).
-      const points = content.finalPoints ?? content.conservativePoints;
+      const points = effectivePoints(content);
       hasAnyGrade = true;
       total += points;
       if (q.max_points > 0 && points / q.max_points < 0.5 && q.learning_target_id) {
@@ -115,8 +117,8 @@ export async function GET(
     for (const cl of listCriterionLevels(submission.id)) {
       criterionValues.set(cl.criterion, {
         proposed: cl.level_proposed,
-        final: cl.level_final ?? cl.level_conservative,
-        conservative: cl.level_conservative,
+        final: effectiveLevel(cl, assessment),
+        conservative: aiOtherLevel(cl, assessment),
       });
     }
 
@@ -243,7 +245,10 @@ export async function GET(
       const cv = row.criterionValues.get(criterion);
       const finalCell = excelRow.getCell(`crit_${criterion}_final`);
       if (cv && cv.conservative !== cv.final) {
-        finalCell.note = `Conservative estimate: Level ${cv.conservative}`;
+        // `conservative` holds the AI pass that is not the default (see ai-default.ts).
+        finalCell.note = defaultsToProposed(assessment)
+          ? `Conservative estimate: Level ${cv.conservative}`
+          : `Proposed estimate: Level ${cv.conservative}`;
       }
     }
   }

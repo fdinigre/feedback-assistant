@@ -1,12 +1,7 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 
-import {
-  getClass,
-  getConferenceSession,
-  getStudent,
-  listConferenceMeetings,
-} from "@/lib/db/queries";
+import { getClass, getConferenceSession, listConferenceMeetings, getStudentShown } from "@/lib/db/queries";
 import { buildConferenceBrief } from "@/lib/students/conference";
 import { Breadcrumb } from "@/app/_components/Breadcrumb";
 import { ConferenceProfile } from "@/app/students/_components/ConferenceProfile";
@@ -34,7 +29,7 @@ export default async function StudentConferencePage({
   const { id } = await params;
   const { from, view, session: sessionParam } = await searchParams;
   const studentId = Number(id);
-  const student = Number.isInteger(studentId) ? getStudent(studentId) : undefined;
+  const student = Number.isInteger(studentId) ? getStudentShown(studentId) : undefined;
   if (!student) notFound();
 
   const date = /^\d{4}-\d{2}-\d{2}$/.test(from ?? "") ? (from as string) : todayIso();

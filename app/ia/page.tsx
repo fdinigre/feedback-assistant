@@ -1,22 +1,13 @@
 import Link from "next/link";
 import { Breadcrumb } from "@/app/_components/Breadcrumb";
 import { dpCourseYear } from "@/lib/assessment/course";
-import {
-  getClassesByProgramme,
-  getIaExplorationByStudent,
-  getLatestIaDocument,
-  getLatestIaOutput,
-  listIaDeadlines,
-  listIaProgress,
-  listStudents,
-} from "@/lib/db/queries";
+import { getClassesByProgramme, getIaExplorationByStudent, getLatestIaDocument, getLatestIaOutput, listIaDeadlines, listIaProgress, listStudentsShown } from "@/lib/db/queries";
 import { DeadlineEditor } from "./_components/DeadlineEditor";
 import { IaRoster, type RosterRow } from "./_components/IaRoster";
 import { IaBatchUpload, type BatchStudent } from "./_components/IaBatchUpload";
 import { IaClassFeedback, type ClassFeedbackRow } from "./_components/IaClassFeedback";
-import { IA_CRITERIA, type IaDraftFeedback } from "@/lib/types";
-
-const IA_MAX: Record<string, number> = Object.fromEntries(IA_CRITERIA.map((c) => [c.key, c.max]));
+import type { IaDraftFeedback } from "@/lib/types";
+import { iaSchemeForClass } from "@/lib/ia/scheme";
 import { feedbackMathState } from "@/lib/ia/feedback-state";
 
 export const dynamic = "force-dynamic";
@@ -31,10 +22,13 @@ export default async function IaPage({
   const selectedClassId = classIdRaw ? Number(classIdRaw) : dpClasses[0]?.id;
   const selectedClass = dpClasses.find((c) => c.id === selectedClassId) ?? null;
 
+  // The class's IA: the maths exploration, or another subject's from its guide.
+  const scheme = iaSchemeForClass(selectedClass);
+  const IA_MAX: Record<string, number> = Object.fromEntries(scheme.criteria.map((c) => [c.key, c.max]));
   const deadlines = selectedClass ? listIaDeadlines(selectedClass.id) : [];
   const deadlineMap = Object.fromEntries(deadlines.map((d) => [d.milestone, d.due_date]));
 
-  const students = selectedClass ? listStudents(selectedClass.id) : [];
+  const students = selectedClass ? listStudentsShown(selectedClass.id) : [];
   const rows: RosterRow[] = students.map((student) => {
     const exploration = getIaExplorationByStudent(student.id);
     const progress = exploration ? listIaProgress(exploration.id) : [];
@@ -49,7 +43,7 @@ export default async function IaPage({
         : null;
     const levelsStale =
       !!draftLevels &&
-      ((!!draft && !!fbRow && fbRow.created_at < draft.uploaded_at) || feedbackMathState(fb, fbRow?.created_at) !== "ok");
+      ((!!draft && !!fbRow && fbRow.created_at < draft.uploaded_at) || feedbackMathState(fb, fbRow?.created_at, scheme.mathematics) !== "ok");
     return { student, doneMap, topic: exploration?.topic ?? "", draftLevels, levelsStale };
   });
 
@@ -77,22 +71,23 @@ export default async function IaPage({
       // A row holding only a math check is not feedback yet.
       feedbackAt: feedback && (content?.criteria?.length ?? 0) > 0 ? feedback.created_at : null,
       // Whether the latest draft has a math check (older checks carry no document id).
-      mathState: feedback ? feedbackMathState(content, feedback.created_at) : "ok",
+      mathState: feedback ? feedbackMathState(content, feedback.created_at, scheme.mathematics) : "ok",
       // A text-only check of a PDF (from before long drafts were checked page by page)
       // counts as missing, so the class button redoes it from the pages.
-      mathDone:
+      // Another subject has no math check: nothing is missing.
+      mathDone: !scheme.mathematics || (
         !!draft &&
         !!math &&
         (math.documentId != null ? math.documentId === draft.id : !!feedback && feedback.created_at >= draft.uploaded_at) &&
-        (math.usedPageImages || !/\.pdf$/i.test(draft.original_name ?? "")),
+        (math.usedPageImages || !/\.pdf$/i.test(draft.original_name ?? ""))),
     };
   });
 
   return (
     <div className="space-y-8">
-      <Breadcrumb items={[{ label: "IA Explorations" }]} />
+      <Breadcrumb items={[{ label: "Internal Assessment" }]} />
       <div>
-        <h1 className="text-2xl font-semibold tracking-tight">IA Explorations</h1>
+        <h1 className="text-2xl font-semibold tracking-tight">Internal Assessment</h1>
         <p className="mt-2 text-slate-600">
           Track topic, draft feedback, and final marking milestones for DP classes.
         </p>
@@ -126,14 +121,33 @@ export default async function IaPage({
 
           {selectedClass && (
             <>
+              {!scheme.ready && (
+                <p className="rounded-md border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+                  {scheme.subjectLabel} {scheme.name.toLowerCase()}: {scheme.notReadyReason} Deadlines and uploads
+                  work as usual.
+                </p>
+              )}
               <section>
                 <h2 className="text-lg font-medium">Students ({rows.length})</h2>
-                <IaRoster key={rows.map((r) => r.topic).join("\u0000")} rows={rows} deadlineMap={deadlineMap} classId={selectedClass.id} />
+                <IaRoster
+                  key={rows.map((r) => r.topic).join("\u0000")}
+                  rows={rows}
+                  deadlineMap={deadlineMap}
+                  classId={selectedClass.id}
+                  {...(scheme.mathematics ? {} : { criteria: scheme.criteria, total: scheme.total })}
+                />
               </section>
 
               <IaBatchUpload key={selectedClass.id} students={batchStudents} />
 
-              <IaClassFeedback key={`fb-${selectedClass.id}`} rows={feedbackRows} classId={selectedClass.id} />
+              {scheme.ready && (
+                <IaClassFeedback
+                  key={`fb-${selectedClass.id}`}
+                  rows={feedbackRows}
+                  classId={selectedClass.id}
+                  mathematics={scheme.mathematics}
+                />
+              )}
 
               <section>
                 <h2 className="text-lg font-medium">Class deadlines</h2>

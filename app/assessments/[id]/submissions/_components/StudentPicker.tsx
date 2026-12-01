@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { SubmitButton } from "@/app/_components/SubmitButton";
 import { assignStudent } from "../actions";
 
 export type PickerStudent = { id: number; name: string };
@@ -192,13 +193,13 @@ export function StudentPicker({
           </ul>
         )}
       </div>
-      <button
-        type="submit"
+      <SubmitButton
+        pendingLabel="Assigning…"
         disabled={!chosen}
         className="rounded-md border border-slate-300 px-3 py-1 text-sm font-medium hover:bg-slate-100 disabled:opacity-50"
       >
         Assign
-      </button>
+      </SubmitButton>
     </form>
   );
 }

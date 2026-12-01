@@ -1,3 +1,11 @@
+import { SubjectGuide } from "./components/SubjectGuide";
+import { PracticePromptSetting } from "./components/PracticePromptSetting";
+import { DpRulesEditor } from "./components/DpRulesEditor";
+import { dpRulesFor } from "@/lib/profiles/dp-rules";
+import { practicePromptOn } from "@/lib/report/gem-prompt";
+import { getSubject } from "@/lib/profiles/subjects";
+import { getSubjectGuide, guideYear, listSubjectGuides } from "@/lib/guides/store";
+import { classGuideState } from "@/lib/guides/class-ready";
 import { courseLabel } from "@/lib/assessment/course";
 import Link from "next/link";
 import { notFound } from "next/navigation";
@@ -7,12 +15,14 @@ import {
   getClassPlanSummary,
   getStudentDataFootprint,
   listExternalData,
+  listStudentsShown,
   listStudents,
 } from "@/lib/db/queries";
 import type { ExternalDataSource } from "@/lib/types";
-import { computeClassMastery } from "@/lib/students/mastery";
+import { computeClassMasteryByUnit } from "@/lib/students/mastery";
+import { computeTargetTrends } from "@/lib/targets/trends";
 import { computeClassGradebook } from "@/lib/students/gradebook";
-import { MasteryList } from "@/app/students/[id]/_components/MasteryList";
+import { ClassMasteryGroups } from "./components/ClassMasteryGroups";
 import { GradebookTable } from "./components/GradebookTable";
 import { Breadcrumb } from "@/app/_components/Breadcrumb";
 import { AddStudentForm } from "./components/AddStudentForm";
@@ -20,6 +30,10 @@ import { BulkAddStudents } from "./components/BulkAddStudents";
 import { RemoveStudentButton } from "./components/RemoveStudentButton";
 import { YearPlanImport, type LoadedPlan } from "./components/YearPlanImport";
 import { ImportExternalData } from "./components/ImportExternalData";
+import { ClientCell } from "./components/ClientCell";
+import { ClientsToolbar } from "./components/ClientsToolbar";
+import { getClassPersonas, listStudentClients } from "@/lib/db/queries";
+import { personaLibraryCandidates } from "@/lib/clients/clients";
 
 const SOURCE_ORDER: ExternalDataSource[] = ["MAP", "CAT4", "PRIOR_GRADES", "ATL"];
 const SOURCE_LABELS: Record<ExternalDataSource, string> = {
@@ -39,7 +53,16 @@ export default async function ClassRosterPage({
   const cls = Number.isFinite(classId) ? getClass(classId) : undefined;
   if (!cls) notFound();
 
-  const students = listStudents(classId);
+  const students = listStudentsShown(classId);
+
+  // The client each student advises all year: a Financial Math class, or any class
+  // whose persona library has been read.
+  const classPersonas = getClassPersonas(classId);
+  const showClients = /financ/i.test(cls.course ?? "") || classPersonas !== undefined;
+  const clientByStudent = new Map(showClients ? listStudentClients(classId).map((c) => [c.student_id, c]) : []);
+  const libraryCandidates = showClients
+    ? personaLibraryCandidates(classId).map((d) => ({ id: d.id, name: d.original_name }))
+    : [];
 
   // The year plan this class follows, if one has been loaded.
   const planReceipt = getClassPlan(classId);
@@ -57,7 +80,36 @@ export default async function ClassRosterPage({
           lastDate: planSummary.lastDate,
         }
       : null;
-  const classMastery = computeClassMastery(classId);
+  const classUnitMastery = computeClassMasteryByUnit(classId);
+  const guideState = classGuideState(cls);
+  const subjectGuide = (() => {
+    const subject = getSubject(cls.subject);
+    const guide = subject ? getSubjectGuide(subject.key, guideYear(subject.programme)) : undefined;
+    const year = guideYear(cls.programme);
+    const others = listSubjectGuides()
+      .filter((g) => g.status === "confirmed" && g.year === year && g.subject !== subject?.key)
+      .map((g) => ({ id: g.id, label: getSubject(g.subject)?.label ?? g.subject, fileName: g.file_name }));
+    return (
+      <SubjectGuide
+        classId={classId}
+        subjectLabel={subject?.label ?? null}
+        others={others}
+        guide={
+          guide
+            ? {
+                id: guide.id,
+                fileName: guide.file_name,
+                confirmed: guide.status === "confirmed",
+                criteria: guide.content.criteria.length,
+              }
+            : null
+        }
+      />
+    );
+  })();
+  // The prior-knowledge targets are earlier-years maths: other subjects do not get them.
+  const classIsMaths = getSubject(cls.subject)?.mathematics ?? true;
+  const classPrior = classIsMaths ? computeTargetTrends({ classId, shown: true }) : null;
   const gradebook = computeClassGradebook(classId);
   const roster = students.map((student) => {
     const sources = new Set(listExternalData(student.id).map((row) => row.source));
@@ -87,12 +139,36 @@ export default async function ClassRosterPage({
           </span>
         </div>
         <p className="text-slate-600">
-          {courseLabel(cls)}
+          {getSubject(cls.subject)?.label ?? "Mathematics"} · {courseLabel(cls)}
         </p>
       </div>
 
+      {/* Part of the class's setup: nothing is marked until its criteria are read and checked. */}
+      {guideState.needed && (
+        <section id="subject-guide" className="scroll-mt-4 rounded-lg border-2 border-blue-300 bg-blue-50/40 p-5">
+          <h2 className="text-lg font-semibold">Finish setting up this class: its subject guide</h2>
+          <p className="mt-1 text-sm text-slate-700">
+            {guideState.guide
+              ? "The guide has been read. Check what was found and confirm it; then the class is ready for its first assessment."
+              : "Its criteria and level descriptors come from the IB guide. Upload it once; every class with this subject then uses it. Assessments can be set up once it is checked."}
+          </p>
+          <div className="mt-4">{subjectGuide}</div>
+        </section>
+      )}
+
       <section className="space-y-3">
         <h2 className="text-lg font-medium">Roster ({roster.length})</h2>
+        {showClients && roster.length > 0 && (
+          <ClientsToolbar
+            classId={classId}
+            candidates={libraryCandidates}
+            libraryName={classPersonas?.source_name ?? null}
+            personaCount={classPersonas?.personas.length ?? 0}
+            students={students
+              .filter((st) => clientByStudent.get(st.id)?.source !== "teacher")
+              .map((st) => ({ id: st.id, name: st.name }))}
+          />
+        )}
         {roster.length === 0 ? (
           <p className="text-sm text-slate-500">No students yet — add them below.</p>
         ) : (
@@ -102,13 +178,13 @@ export default async function ClassRosterPage({
                 <tr className="border-b border-slate-200 text-left text-slate-500">
                   <th className="py-2 pr-4 font-medium">Name</th>
                   <th className="py-2 pr-4 font-medium">Pseudonym</th>
+                  {showClients && <th className="py-2 pr-4 font-medium">Client</th>}
                   <th className="py-2 pr-4 font-medium">External data</th>
-                  <th className="py-2 pr-4 font-medium">Data status</th>
                   <th className="py-2 pr-4 font-medium" />
                 </tr>
               </thead>
               <tbody>
-                {roster.map(({ student, sources, missingCorrelationData, footprint }) => (
+                {roster.map(({ student, sources, footprint }) => (
                   <tr key={student.id} className="border-b border-slate-100">
                     <td className="py-2 pr-4 font-medium">
                       <Link
@@ -126,6 +202,15 @@ export default async function ClassRosterPage({
                         </span>
                       )}
                     </td>
+                    {showClients && (
+                      <td className="py-2 pr-4 align-top">
+                        <ClientCell
+                          studentId={student.id}
+                          client={clientByStudent.get(student.id) ?? null}
+                          personas={classPersonas?.personas ?? []}
+                        />
+                      </td>
+                    )}
                     <td className="py-2 pr-4">
                       <div className="flex flex-wrap gap-1">
                         {SOURCE_ORDER.filter((source) => sources.has(source)).map((source) => (
@@ -133,15 +218,6 @@ export default async function ClassRosterPage({
                         ))}
                         {sources.size === 0 && <span className="text-slate-400">none</span>}
                       </div>
-                    </td>
-                    <td className="py-2 pr-4">
-                      {missingCorrelationData ? (
-                        <span className="rounded-full bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-800">
-                          Missing MAP/CAT4 — Data Correlation will be skipped
-                        </span>
-                      ) : (
-                        <span className="text-slate-400">—</span>
-                      )}
                     </td>
                     <td className="py-2 pr-4">
                       <RemoveStudentButton
@@ -158,13 +234,17 @@ export default async function ClassRosterPage({
         )}
       </section>
 
-      <section className="grid gap-8 md:grid-cols-2">
+      {/* Adding students is done once a year; it stays one click away, and is open
+          on a class that has nobody in it yet. */}
+      <details open={roster.length === 0} className="rounded-lg border border-slate-200 bg-white p-5">
+        <summary className="cursor-pointer text-lg font-medium">Add students</summary>
+      <section className="mt-4 grid gap-8 md:grid-cols-2">
         <div className="space-y-3">
-          <h2 className="text-lg font-medium">Add a student</h2>
+          <h2 className="text-base font-medium">Add a student</h2>
           <AddStudentForm classId={classId} />
         </div>
         <div className="space-y-3">
-          <h2 className="text-lg font-medium">Bulk add students</h2>
+          <h2 className="text-base font-medium">Bulk add students</h2>
           <p className="text-sm text-slate-600">
             Paste a class list (one name per line, or a CSV with a Name column) or choose a file, then
             click <span className="font-medium">Add students</span>. Anyone already in the roster is
@@ -173,6 +253,7 @@ export default async function ClassRosterPage({
           <BulkAddStudents classId={classId} />
         </div>
       </section>
+      </details>
 
       <section className="space-y-3">
         <h2 className="text-lg font-medium">Gradebook</h2>
@@ -186,22 +267,62 @@ export default async function ClassRosterPage({
       <section className="space-y-3">
         <h2 className="text-lg font-medium">Class learning-target mastery</h2>
         <p className="text-sm text-slate-600">
-          Aggregate marks per learning target across every student&rsquo;s graded assessments —
-          weakest first. Use it to see which targets the class as a whole struggled with.
+          {classIsMaths ? "Prior knowledge first, then each" : "Each"} unit&rsquo;s own learning targets. Open a
+          group to see its targets, weakest first.
         </p>
-        <MasteryList rows={classMastery} />
+        <ClassMasteryGroups classId={classId} prior={classPrior} units={classUnitMastery} />
       </section>
 
 
-      {/* Anchored: the conference pages link here when no plan is loaded. */}
-      <section id="year-plan" className="scroll-mt-4 space-y-3">
-        <h2 className="text-lg font-medium">Year plan</h2>
-        <YearPlanImport classId={classId} loaded={loadedPlan} />
-      </section>
+      <details id="reports" className="scroll-mt-4 rounded-lg border border-slate-200 bg-white p-5">
+        <summary className="cursor-pointer text-lg font-medium">
+          Reports
+          <span className="ml-2 text-sm font-normal text-slate-600">
+            Ask AI for practice: {practicePromptOn(cls) ? "on" : "off"}
+          </span>
+        </summary>
+        <div className="mt-4">
+          <PracticePromptSetting classId={classId} on={practicePromptOn(cls)} />
+        </div>
+      </details>
+
+      {cls.programme === "DP" && (
+        <details id="marking-rules" className="scroll-mt-4 rounded-lg border border-slate-200 bg-white p-5">
+          <summary className="cursor-pointer text-lg font-medium">
+            Marking rules
+            <span className="ml-2 text-sm font-normal text-slate-600">
+              {cls.dp_rules?.trim() ? "your own" : "starting text"}
+            </span>
+          </summary>
+          <div className="mt-4">
+            <DpRulesEditor
+              classId={classId}
+              rules={dpRulesFor(cls)}
+              edited={Boolean(cls.dp_rules?.trim())}
+              subjectLabel={getSubject(cls.subject)?.label ?? "Mathematics"}
+            />
+          </div>
+        </details>
+      )}
+
+      {!guideState.needed && (
+        <details id="subject-guide" className="scroll-mt-4 rounded-lg border border-slate-200 bg-white p-5">
+          <summary className="cursor-pointer text-lg font-medium">Subject guide</summary>
+          <div className="mt-4">{subjectGuide}</div>
+        </details>
+      )}
+
+      <details id="year-plan" className="scroll-mt-4 rounded-lg border border-slate-200 bg-white p-5">
+        <summary className="cursor-pointer text-lg font-medium">Year plan</summary>
+        <div className="mt-4 space-y-3">
+          <YearPlanImport classId={classId} loaded={loadedPlan} />
+        </div>
+      </details>
 
       {/* Anchored: "nothing imported" notices elsewhere link here. */}
-      <section id="import" className="scroll-mt-4 space-y-3">
-        <h2 className="text-lg font-medium">Import external data</h2>
+      <details id="import" className="scroll-mt-4 rounded-lg border border-slate-200 bg-white p-5">
+        <summary className="cursor-pointer text-lg font-medium">Import external data</summary>
+        <div className="mt-4 space-y-3">
         <p className="text-sm text-slate-600">
           MAP, CAT4, prior year grades (A-D), and ATL. Rows are matched to the roster by name
           (unmatched rows can be mapped manually or skipped); blank rows are skipped silently.
@@ -210,8 +331,11 @@ export default async function ClassRosterPage({
           beside the ones already on file instead of replacing them. Data Correlation in the report
           is skipped only when both MAP and CAT4 are missing for a student.
         </p>
-        <ImportExternalData classId={classId} students={students} />
-      </section>
+        {/* Rows are matched to the roster by name, so this takes the real names
+            even while names are hidden on screen. */}
+        <ImportExternalData classId={classId} students={listStudents(classId)} />
+        </div>
+      </details>
     </div>
   );
 }

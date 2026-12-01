@@ -102,6 +102,12 @@ export type ClassRow = {
   programme: Programme;
   dp_year: 1 | 2 | null; // NULL for MYP
   course: Course | null;
+  /** A key from lib/profiles/subjects.ts; null = not set, and the class behaves as mathematics. */
+  subject: string | null;
+  /** "Ask AI for practice" prompt in reports: 'on', 'off', or null for the subject's default. */
+  practice_prompt?: "on" | "off" | null;
+  /** Diploma: the teacher's own marking rules; null = the starting text for the subject. */
+  dp_rules?: string | null;
   created_at: string;
 };
 
@@ -131,6 +137,12 @@ export type LearningTargetRow = {
   id: number;
   grade: Grade;
   name: string;
+  /** Library code ("9.EM.3"); null for a target waiting for approval. */
+  code: string | null;
+  course: string | null;
+  unit: string | null;
+  /** 'library': on the fixed list. 'proposed': new wording waiting to be approved or merged. */
+  status: "library" | "proposed";
   created_at: string;
 };
 
@@ -147,10 +159,13 @@ export type AssessmentStatus =
 export type DpAssessmentType = "quiz" | "unit_test";
 
 /**
- * Financial Math assessment types. A formative test is scored as points out of
- * a total with per-question feedback and no criterion level.
+ * MYP assessment types beyond the paper test. "fm_test": a formative test scored
+ * as points out of a total with per-question feedback and no criterion level.
+ * "project": a deliverable handed in as files (memo, spreadsheet, report), read
+ * as it was typed and judged on the criteria's descriptors, with no questions,
+ * no points and no answer key — every student's numbers are their own.
  */
-export type FmAssessmentType = "fm_test";
+export type FmAssessmentType = "fm_test" | "project";
 export type AssessmentType = DpAssessmentType | FmAssessmentType;
 
 /** Which students a question applies to; null = everyone. */
@@ -182,10 +197,20 @@ export type AssessmentRow = {
   cover_targets: string[] | null; // parsed JSON
   /** The teacher has said these papers carry no student names: no mask is required. */
   no_name_mask: boolean;
+  /**
+   * Criterion A is judged against its descriptors, like the other criteria, instead
+   * of being worked out from points and level thresholds. Unset = from points.
+   */
+  a_by_descriptors?: boolean;
   /** The teacher's own instructions for this assessment's reports; null = none. */
   report_instructions: string | null;
   /** 'add': after the standard rules. 'replace': instead of them. */
   report_instructions_mode: "add" | "replace";
+  /**
+   * The unit of work this task belongs to, set by the teacher; null = not set,
+   * in which case lib/assessment/unit.ts reads it from the class plan by date.
+   */
+  unit: string | null;
   created_at: string;
 };
 
@@ -572,6 +597,23 @@ export interface IaEvidence {
   quote: string;
   location: string;
   why?: string; // what this quote shows for the criterion, in the rubric's terms (no level numbers)
+  kind?: "strength" | "issue"; // an issue is something the author should fix; only issues are highlighted on the student copy
+  removed?: boolean; // the teacher took this highlight off: it is left out of the view, the PDFs and the student feedback
+}
+
+/**
+ * A highlight the teacher made herself, with her comment. It points at words in the
+ * draft (found on the page the same way as the AI's quotes) or at a box she drew on a
+ * page, for a picture, a graph or a table that has no words to quote.
+ */
+export interface IaOwnHighlight {
+  id: string;
+  kind: "strength" | "issue"; // an issue is also highlighted on the student copy
+  comment: string;
+  quote?: string; // words from the draft
+  location?: string; // "p. 4", when known
+  page?: number; // a drawn box: its page (1-based)
+  box?: [number, number, number, number]; // a drawn box: left, top, right, bottom, as fractions of the page
 }
 
 export interface IaCriterionMark {
@@ -623,6 +665,8 @@ export interface IaDraftCriterionFeedback {
   suggestions: string[]; // concrete fixes to get there
   checklist?: IaChecklistMark[]; // only items the AI or the teacher touched
   teacherComment?: string; // the teacher's own comment on this criterion
+  ownHighlights?: IaOwnHighlight[]; // highlights the teacher made on the draft, with her comments
+  studentFeedback?: string; // detailed student-facing feedback for this criterion: level, why, what to fix and where (written after review)
 }
 
 /** One problem the math check found in the draft. */
@@ -655,6 +699,7 @@ export interface IaDraftFeedback {
   mathCheckError?: string; // the math check failed; the rest of the feedback still stands
   generatedAt?: string; // ISO time the criteria were generated
   mathCheckedAtGeneration?: string | null; // checkedAt of the math check the criteria were written with; null = none
+  studentFeedbackAt?: string; // ISO time the per-criterion student feedback was last written by the AI
 }
 
 export type IaDeadlineRow = {
@@ -668,8 +713,28 @@ export type IaExplorationRow = {
   id: number;
   student_id: number;
   topic: string | null;
+  teacher_marking: string | null; // the teacher's own levels, reasons and instructions for this draft
+  calibration_review: string | null; // JSON IaCalibrationReview — the last comparison with the tool's feedback
   created_at: string;
 };
+
+/** The comparison of the teacher's own marking of a draft with the tool's feedback. */
+export interface IaCalibrationReview {
+  comparedAt: string; // ISO
+  feedbackGeneratedAt?: string | null; // generatedAt of the feedback it was compared with
+  criteria: {
+    criterion: IaCriterionKey;
+    teacherLevel: number | null; // null when the teacher's notes give no level
+    toolLevel: number;
+    verdict: "agree" | "tool-higher" | "tool-lower" | "unclear";
+    teacherReasons: string; // the teacher's reasons, as read from her notes
+    toolReasons: string; // what the tool based its level on
+    differences: string[]; // where the two readings diverge — what the tool missed, over-credited or contradicted
+  }[];
+  rootCauses: string[]; // the patterns behind the differences
+  proposedNotes: { criterion: IaNoteScope; note: string; rationale: string; applied?: boolean }[];
+}
+export type IaNoteScope = "General" | IaCriterionKey;
 
 export type IaProgressRow = {
   id: number;
@@ -711,3 +776,118 @@ export interface MarkingInstructionRow {
   text: string;
   created_at: string;
 }
+
+
+// ---------------------------------------------------------------------------
+// Projects — a deliverable read file by file (lib/project/)
+// ---------------------------------------------------------------------------
+
+/** One part of one file of a project: a page of a PDF, a paragraph run of a Word file, a sheet. */
+export type ProjectSection = {
+  /** How the grader cites it: "page 4", "¶ 12-18", "sheet Cashflow". */
+  label: string;
+  text: string;
+  /** What the figures on this page show, described by the reader; typed PDFs only. */
+  figures?: string[];
+  /** The page carries nothing of the student's (a blank page, a strip of a chart cut by the export). */
+  fragment?: boolean;
+  /** PDF page number within the whole submission, for the page viewer. */
+  page?: number;
+};
+
+export type ProjectComponent = {
+  /** 1-based, in upload order. The grader sees "Document 2", never the file name. */
+  index: number;
+  kind: "pdf" | "docx" | "sheet" | "html" | "image";
+  /** The teacher's label: the original file name (never sent to the AI). */
+  fileName: string;
+  sections: ProjectSection[];
+};
+
+/** Everything the student handed in, as the grader reads it. */
+export type ProjectReading = {
+  components: ProjectComponent[];
+  /** What the reader could not do: pages withheld for a name, figures not described. */
+  notes: string[];
+};
+
+/** One thing the spreadsheet audit found. */
+export type SpreadsheetAuditItem = {
+  sheet: string;
+  cell: string;
+  kind: "hard-coded" | "differs-from-key" | "error";
+  detail: string;
+};
+
+export type SpreadsheetAudit = {
+  /** Per sheet: how much of it is live. */
+  sheets: { name: string; formulaCells: number; constantCells: number }[];
+  items: SpreadsheetAuditItem[];
+  /** Numbers quoted in the written documents that no spreadsheet cell shows. */
+  untracedNumbers: string[];
+  /** What the audit could and could not do (no .xlsx, no Teacher Key tab...). */
+  notes: string[];
+};
+
+/** One slip the Criterion A reader found in the mathematics, from the student's own inputs. */
+export type ProjectMathFinding = {
+  /** Where: "Document 2, page 3" or "Document 1, sheet Savings, cell E14". */
+  where: string;
+  /** What is wrong and what the student's own inputs give instead. */
+  issue: string;
+  severity: "major" | "minor";
+};
+
+export type ProjectChecks = {
+  audit: SpreadsheetAudit | null;
+  mathFindings: ProjectMathFinding[];
+  /** The reader's one-paragraph view of the mathematics as a whole. */
+  mathSummary: string | null;
+};
+
+export type ProjectWorkRow = {
+  id: number;
+  submission_id: number;
+  reading: ProjectReading;
+  checks: ProjectChecks | null;
+  created_at: string;
+};
+
+// ---------------------------------------------------------------------------
+// Clients — the fictional client (persona) a student works with all year
+// ---------------------------------------------------------------------------
+
+/** One persona from the course's persona library, with the choices students customise it with. */
+export type Persona = {
+  name: string;
+  age: string | null;
+  income: string | null;
+  /** The fixed facts and values in a line or two: savings, debts, housing, goal. */
+  facts: string;
+  careers: string[];
+  cities: string[];
+  complications: string[];
+};
+
+export type ClassPersonasRow = {
+  class_id: number;
+  source_name: string;
+  personas: Persona[];
+  updated_at: string;
+};
+
+/** A student's client: which persona, and how they customised it. */
+export type StudentClientRow = {
+  student_id: number;
+  persona: string | null;
+  career: string | null;
+  city: string | null;
+  complication: string | null;
+  /** Anything else the student settled (a goal, a figure they changed). */
+  notes: string | null;
+  /** "found": read from the student's work, not yet confirmed. "teacher": set or confirmed by her. */
+  source: "found" | "teacher";
+  /** Where it was found ("Document 2, page 3"), for a found one. */
+  evidence: string | null;
+  updated_at: string;
+};

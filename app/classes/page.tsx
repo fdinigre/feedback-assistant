@@ -1,6 +1,8 @@
 import { courseLabel } from "@/lib/assessment/course";
 import Link from "next/link";
 import { listClasses, listStudents, getClassDataFootprint } from "@/lib/db/queries";
+import { getSubject } from "@/lib/profiles/subjects";
+import { listSubjectGuides } from "@/lib/guides/store";
 import { NewClassForm, EditClassForm } from "./components/ClassForm";
 import { DeleteClassButton } from "./components/DeleteClassButton";
 
@@ -17,7 +19,7 @@ export default function ClassesPage() {
       <div>
         <h1 className="text-2xl font-semibold tracking-tight">Classes</h1>
         <p className="mt-2 text-slate-600">
-          Manage class rosters and imported MAP/CAT4 data for your students here.
+          Your classes, their students and their subject guides.
         </p>
       </div>
 
@@ -42,7 +44,7 @@ export default function ClassesPage() {
                       <ProgrammeBadge programme={c.programme} />
                     </div>
                     <p className="text-sm text-slate-500">
-                      {courseLabel(c)}{" "}
+                      {getSubject(c.subject)?.label ?? "Mathematics"} · {courseLabel(c)}{" "}
                       · {count} student{count === 1 ? "" : "s"}
                     </p>
                   </div>
@@ -63,7 +65,14 @@ export default function ClassesPage() {
 
       <section className="max-w-sm space-y-3">
         <h2 className="text-lg font-medium">Add a class</h2>
-        <NewClassForm />
+        <NewClassForm
+          guides={listSubjectGuides().map((g) => ({
+            subject: g.subject,
+            year: g.year,
+            fileName: g.file_name,
+            confirmed: g.status === "confirmed",
+          }))}
+        />
       </section>
     </div>
   );

@@ -3,6 +3,7 @@ import "server-only";
 import { getStudent, listGradings, listQuestions } from "@/lib/db/queries";
 import type { AssessmentRow, SubmissionRow } from "@/lib/types";
 import { questionsForStudent } from "./course";
+import { effectivePoints } from "@/lib/assessment/ai-default";
 
 export type TestScore = { earned: number; max: number };
 
@@ -22,7 +23,7 @@ export function testScore(assessment: AssessmentRow, submission: SubmissionRow):
   for (const q of questions) {
     max += q.max_points;
     const g = byQuestion.get(q.id);
-    if (g) earned += g.content.finalPoints ?? g.content.conservativePoints;
+    if (g) earned += effectivePoints(g.content);
   }
   return { earned, max };
 }

@@ -20,7 +20,7 @@ const CHOICES: { value: Provider; title: string; detail: string }[] = [
 ];
 
 /** One line saying who an AI is signed in as, or what to do about it. */
-function describe(provider: Provider, status: AccountStatus | null | undefined): { text: string; ok: boolean } {
+export function describeAiAccount(provider: Provider, status: AccountStatus | null | undefined): { text: string; ok: boolean } {
   if (status === undefined) return { text: "Checking the sign-in…", ok: true };
   if (status === null) return { text: "", ok: true };
   const plan = status.plan ? ` (${status.plan.charAt(0).toUpperCase()}${status.plan.slice(1)})` : "";
@@ -103,7 +103,7 @@ export function AiProviderSection({ current }: { current: Provider }) {
       </p>
       <div className="mt-3 divide-y divide-slate-200 rounded-md border border-slate-200 bg-white">
         {CHOICES.map((c) => {
-          const line = describe(c.value, accounts === undefined ? undefined : accounts[c.value]);
+          const line = describeAiAccount(c.value, accounts === undefined ? undefined : accounts[c.value]);
           const selected = provider === c.value;
           return (
             <label

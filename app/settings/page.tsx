@@ -1,3 +1,10 @@
+import { HideNamesSection } from "./_components/HideNamesSection";
+import { PreviewSection } from "./_components/PreviewSection";
+import { previewOn } from "@/lib/db/preview";
+import {
+  namesHidden,
+  getClassesByProgramme,
+} from "@/lib/db/queries";
 import {
   getAppSetting,
   getIaChecklist,
@@ -57,14 +64,29 @@ export default function SettingsPage() {
 
       <MarkingInstructionsSection rows={markingInstructions} assessmentTitles={assessmentTitles} />
 
-      <IaCriterionNotesSection notes={iaCriterionNotes} />
+      <HideNamesSection hidden={namesHidden()} />
 
-      <IaItemMeaningsSection rubric={parseRubricItems(rubricText)} meanings={getIaItemMeanings()} />
-
-      <IaChecklistSection checklist={iaChecklist} />
+      <PreviewSection on={previewOn()} />
 
       <AiProviderSection current={aiProvider()} />
 
+      {/* The IA settings are only for a teacher with a DP class. */}
+      {getClassesByProgramme("DP").length > 0 && (
+        <>
+          <IaCriterionNotesSection notes={iaCriterionNotes} />
+
+          <IaItemMeaningsSection rubric={parseRubricItems(rubricText)} meanings={getIaItemMeanings()} />
+
+          <IaChecklistSection checklist={iaChecklist} />
+        </>
+      )}
+
+      {/* Rarely changed, and long: kept one click away. */}
+      <details className="rounded-lg border border-slate-200 bg-white p-5">
+        <summary className="cursor-pointer text-lg font-medium">
+          Advanced: AI effort, the log of what was sent, where your data lives
+        </summary>
+        <div className="mt-6 space-y-10">
       <EffortSection current={effort} onGemini={aiProvider() === "gemini"} />
 
       <section>
@@ -106,6 +128,8 @@ export default function SettingsPage() {
           </p>
         </div>
       </section>
+        </div>
+      </details>
     </div>
   );
 }

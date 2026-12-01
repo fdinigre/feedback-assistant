@@ -13,6 +13,7 @@ import {
   listQuestions,
   listStyleExamples,
   listSubmissions,
+  listTranscripts,
   upsertReport,
 } from "@/lib/db/queries";
 import { NO_COMMENT_EXAMPLES } from "@/lib/style/examples";
@@ -24,10 +25,14 @@ import type {
   GradeBoundary,
   QuestionRow,
   ReportSections,
+  TranscriptQuestion,
 } from "@/lib/types";
+import { renderResolvedTranscript } from "@/lib/pipeline/grade";
 import { getForbiddenNames, scrubOutput } from "@/lib/pipeline/guards";
+import { focusTargetsPromptBlock } from "@/lib/targets/prompt";
 import { atlCommentRule, atlFocusJsonShape, parseAtlFocus } from "@/lib/atl/report-focus";
-import { cleanGemPrompt, GEM_PROMPT_JSON_FIELD, gemPromptRule } from "@/lib/report/gem-prompt";
+import { cleanGemPrompt, GEM_PROMPT_JSON_FIELD, practicePromptOn, practicePromptRule } from "@/lib/report/gem-prompt";
+import { wordingFor } from "@/lib/profiles/marking";
 import { nextStepsRule } from "@/lib/report/next-steps";
 import {
   composeWritingRules,
@@ -113,7 +118,9 @@ function formatPct(pct: number): string {
  */
 function buildQuestionBreakdown(
   gradings: { question_id: number; content: unknown }[],
-  questionById: Map<number, QuestionRow>
+  questionById: Map<number, QuestionRow>,
+  /** The student's work, for questions the teacher marked by hand (none for history). */
+  transcriptByQuestionId: Map<number, TranscriptQuestion> = new Map()
 ): { block: string; targetTotals: TargetTotals } {
   const targetTotals: TargetTotals = new Map();
   const lines: string[] = [];
@@ -132,10 +139,38 @@ function buildQuestionBreakdown(
     lines.push(
       `Q${q.number}${lt ? ` [target: ${lt.name}]` : ""} — ${obtained}/${q.max_points} marks:`
     );
-    for (const sp of content.subparts ?? []) {
+    // Marks the teacher entered herself (from her marks sheet). They stand in for
+    // the awards in the total, so the prompt must say so; a paper the app marked
+    // with no such marks reads exactly as before.
+    const subparts = content.subparts ?? [];
+    const hasAwards = subparts.some((sp) => (sp.awards ?? []).length > 0);
+    const teacherMarked =
+      typeof content.teacherPoints === "number" || subparts.some((sp) => typeof sp.teacherPoints === "number");
+    if (teacherMarked) {
+      if (typeof content.teacherPoints === "number") {
+        lines.push(`  TEACHER-FINAL ${content.teacherPoints} marks for the whole question (entered by the teacher).`);
+      }
+      if (hasAwards) {
+        lines.push(
+          "  The teacher's marks replace the app's mark-by-mark reading below; use that reading only to see what went well or wrong, never to restate a mark."
+        );
+      } else {
+        const work = transcriptByQuestionId.get(g.question_id);
+        lines.push(
+          `  The teacher marked this by hand and wrote no justification. ${
+            work
+              ? `Judge what went well or wrong from the student's work below, consistent with the teacher's mark; never re-mark it.\n${renderResolvedTranscript(work)}`
+              : "No transcript of the work is on file: say nothing specific about this question beyond its mark."
+          }`
+        );
+      }
+    }
+    for (const sp of subparts) {
       const label = sp.label ? `(${sp.label}) ` : "";
       const flagStr = sp.flags && sp.flags.length > 0 ? ` [FLAGS: ${sp.flags.join("; ")}]` : "";
-      if (label || flagStr) lines.push(`  ${label}${flagStr}`.trimEnd());
+      const teacherPart =
+        typeof sp.teacherPoints === "number" ? ` [TEACHER-FINAL ${sp.teacherPoints} marks, entered by the teacher]` : "";
+      if (label || flagStr || teacherPart) lines.push(`  ${label}${teacherPart}${flagStr}`.trimEnd());
       for (const award of sp.awards ?? []) {
         const effective = pickFinal(award);
         const value = valueIndex.get(award.markId) ?? 1;
@@ -257,9 +292,13 @@ export async function generateDpReport(submissionId: number): Promise<DpReportRe
   const cls = getClass(student.class_id);
 
   // --- this assessment: mark-by-mark evidence + learning-target totals ---
+  const transcriptByQuestionId = new Map(
+    listTranscripts(submission.id).map((t) => [t.question_id, t.content] as const)
+  );
   const { block: perQuestionBlock, targetTotals: currentTargetTotals } = buildQuestionBreakdown(
     gradings,
-    questionById
+    questionById,
+    transcriptByQuestionId
   );
   const currentTargetBlock = formatTargetTotals(currentTargetTotals);
 
@@ -303,7 +342,9 @@ export async function generateDpReport(submissionId: number): Promise<DpReportRe
     assessmentTitle: assessment.title,
     assessmentTypeLabel: assessmentTypeLabel(assessment.assessment_type),
     className: cls?.name ?? null,
-    gemStudentLabel: `a Grade ${assessment.grade} IB DP maths student${cls?.course ? ` (${cls.course})` : ""}`,
+    gemStudentLabel: `a Grade ${assessment.grade} IB DP ${wordingFor(cls?.subject).short} student${cls?.course ? ` (${cls.course})` : ""}`,
+    practicePrompt: practicePromptOn(cls),
+    mathematics: wordingFor(cls?.subject).mathematics,
     totalMarks: dpResult.total_marks,
     maxMarks: dpResult.max_marks,
     pct: dpResult.pct,
@@ -323,6 +364,7 @@ export async function generateDpReport(submissionId: number): Promise<DpReportRe
     structure,
     instructionsText: assessment.report_instructions,
     instructionsMode: assessment.report_instructions_mode,
+    focusBlock: focusTargetsPromptBlock(student.id, student.pseudonym),
   });
 
   const parsed = await runClaudeJson<ReportSections>({
@@ -341,7 +383,9 @@ export async function generateDpReport(submissionId: number): Promise<DpReportRe
     feedbackComment: scrubOutput(String(parsed.feedbackComment ?? ""), forbiddenNames).text,
     toddleReport: scrubOutput(String(parsed.toddleReport ?? ""), forbiddenNames).text,
     // Scrubbed first: a name the guard catches becomes {{NAME}}, which the clean then drops.
-    gemPrompt: cleanGemPrompt(scrubOutput(String(parsed.gemPrompt ?? ""), forbiddenNames).text),
+    gemPrompt: practicePromptOn(cls)
+      ? cleanGemPrompt(scrubOutput(String(parsed.gemPrompt ?? ""), forbiddenNames).text)
+      : undefined,
     atlFocus: parseAtlFocus(parsed.atlFocus, forbiddenNames),
   };
 
@@ -365,6 +409,10 @@ function buildDpReportPrompt(args: {
   className: string | null;
   /** How the student introduces themselves to their maths gem. */
   gemStudentLabel: string;
+  /** Whether the class wants the "Ask AI for practice" prompt (rule 7 and its JSON field). */
+  practicePrompt?: boolean;
+  /** Mathematics keeps the gem wording of rule 7 word for word. */
+  mathematics?: boolean;
   totalMarks: number;
   maxMarks: number;
   pct: number;
@@ -385,8 +433,11 @@ function buildDpReportPrompt(args: {
   /** The teacher's own instructions for this assessment, and whether they add to or replace the standard rules. */
   instructionsText: string | null;
   instructionsMode: "add" | "replace";
+  /** The student's prior-knowledge focus targets, or "" when there are none. */
+  focusBlock: string;
 }): string {
   const {
+    focusBlock,
     pseudonym,
     assessmentTitle,
     assessmentTypeLabel: typeLabel,
@@ -435,7 +486,7 @@ function buildDpReportPrompt(args: {
 STYLE (applies to every section) — write for the STUDENT to read, in flowing prose, second person ("you"),
 and keep it DIGESTIBLE:
   - Do NOT cite question numbers or labels (no "Q7", "Q12(c)", "part (b)"). Refer to the SKILL or topic by name
-    (e.g. "the financial-maths question", "the normal-distribution work", "the χ² test").
+    ${args.mathematics === false ? '(e.g. "the graph work", "the explanation of the method", "the uncertainty calculation").' : '(e.g. "the financial-maths question", "the normal-distribution work", "the χ² test").'}
   - Do NOT quote point tallies ("6/6", "2/18", "0/7") and do NOT dump raw input values (calculator entries,
     long decimals). Keep only the substance: what was done well or went wrong, and what to do about it.
   - CONSOLIDATE: group related observations into a few substantial sentences. Aim for at most 4-5 strengths and
@@ -521,9 +572,9 @@ ${priorGradesBlock}
 EXTERNAL DATA (MAP percentile/strand deltas, CAT4 SAS) for ${pseudonym}:
 ${externalBlock}
 ${hasExternalData ? `\n${EXTERNAL_DATA_INTERPRETATION_GUIDE}\n` : ""}
+${focusBlock}
 ${writingRules}
-${gemPromptRule(gemStudentLabel)}
-
+${args.practicePrompt === false ? "" : `${practicePromptRule(gemStudentLabel, args.mathematics ?? true)}\n`}
 Return ONLY strict JSON, exactly this shape:
 {
   "dataCorrelation": <string or null>,
@@ -532,8 +583,7 @@ Return ONLY strict JSON, exactly this shape:
   "actionableSteps": [ "<string>" ],
   "feedbackComment": "${fieldHints.feedbackComment}",
   "toddleReport": "${fieldHints.toddleReport}",
-  ${GEM_PROMPT_JSON_FIELD}
-  ${atlFocusJsonShape()}
+  ${args.practicePrompt === false ? "" : `${GEM_PROMPT_JSON_FIELD}\n  `}${atlFocusJsonShape()}
 }
 No prose, no code fences.`;
 }

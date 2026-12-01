@@ -1,5 +1,20 @@
 // No server imports: the upload panel and the review screen label differences with this.
 
+/** The evidence line on a mark the teacher entered herself for a question the app never marked. */
+export const HAND_MARK_EVIDENCE =
+  "Mark entered from the teacher's marks sheet; the app did not mark this question.";
+
+/** Whether a grading's mark is the teacher's own, entered by hand, with no reading by the app behind it. */
+export function isHandMark(evidence: string | null | undefined): boolean {
+  return (evidence ?? "").startsWith("Mark entered from the teacher's marks sheet");
+}
+
+/** A criterion level the teacher set, or that was worked out from her own marks, with no judgement by the app. */
+export function isTeacherSetLevel(evidence: string | null | undefined): boolean {
+  const e = evidence ?? "";
+  return e.startsWith("Set by you;") || e.startsWith("Worked out from ");
+}
+
 /** A markscheme part as a teacher writes it in a heading: "a" -> "a", "b.ii" -> "b(ii)". */
 export function partDisplay(part: string): string {
   if (!part) return "";

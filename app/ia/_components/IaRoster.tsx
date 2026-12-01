@@ -75,12 +75,20 @@ export function IaRoster({
   rows,
   deadlineMap,
   classId,
+  criteria,
+  total = 20,
 }: {
   rows: RosterRow[];
   deadlineMap: Record<string, string>;
   /** The class shown, whose page is where students are added. */
   classId: number;
+  /** Another subject's IA criteria; left out for mathematics, whose five are below. */
+  criteria?: { key: string; name: string }[];
+  /** The IA total: 20 for the maths exploration. */
+  total?: number;
 }) {
+  const letters = criteria ? criteria.map((c) => c.key) : ["A", "B", "C", "D", "E"];
+  const nameOf = (k: string) => criteria?.find((c) => c.key === k)?.name ?? CRITERION_NAMES[k];
   const router = useRouter();
   const [pending, startTransition] = useTransition();
   const [selected, setSelected] = useState<Set<number>>(new Set());
@@ -215,7 +223,11 @@ export function IaRoster({
           value={pasteText}
           onChange={(e) => setPasteText(e.target.value)}
           rows={6}
-          placeholder={"Modelling the spread of a virus\nOptimising a bakery's profit\n..."}
+          placeholder={
+            criteria
+              ? "First student's topic\nSecond student's topic\n..."
+              : "Modelling the spread of a virus\nOptimising a bakery's profit\n..."
+          }
           className="mt-2 w-full rounded border border-slate-300 p-2 font-mono text-xs"
         />
         <button
@@ -230,9 +242,10 @@ export function IaRoster({
       {message && <p className="text-sm text-blue-700">{message}</p>}
 
       <p className="text-sm text-slate-600">
-        A–E and Total are the levels on each student&rsquo;s draft feedback (green above half the
-        points, orange half or below; faded with ↻ when the feedback is out of date).{" "}
-        Click a student (or <span className="font-medium">Open</span>) to go to their exploration —
+        {letters.length > 1 ? `${letters[0]}–${letters[letters.length - 1]}` : letters[0]} and Total are the
+        levels on each student&rsquo;s draft feedback (green above half the points, orange half or below;
+        faded with ↻ when the feedback is out of date).{" "}
+        Click a student (or <span className="font-medium">Open</span>) to go to their {criteria ? "IA" : "exploration"} —
         that&rsquo;s where you upload the <span className="font-medium">draft</span> or{" "}
         <span className="font-medium">final</span> and generate feedback or marks.
       </p>
@@ -245,12 +258,12 @@ export function IaRoster({
                 <input type="checkbox" checked={allSelected} onChange={toggleAll} aria-label="Select all" />
               </th>
               <th className="px-4 py-2 font-medium">Student</th>
-              {["A", "B", "C", "D", "E"].map((c) => (
-                <th key={c} className="px-1 py-2 text-center font-medium" title={`Draft level — ${CRITERION_NAMES[c]}`}>
+              {letters.map((c) => (
+                <th key={c} className="px-1 py-2 text-center font-medium" title={`Draft level — ${nameOf(c)}`}>
                   {c}
                 </th>
               ))}
-              <th className="px-2 py-2 text-center font-medium" title="Draft total out of 20">
+              <th className="px-2 py-2 text-center font-medium" title={`Draft total out of ${total}`}>
                 Total
               </th>
               {IA_MILESTONES.map((m) => (
@@ -281,14 +294,14 @@ export function IaRoster({
                     {student.name}
                   </Link>
                 </td>
-                {["A", "B", "C", "D", "E"].map((c) => {
+                {letters.map((c) => {
                   const l = draftLevels?.find((x) => x.criterion === c);
                   return (
                     <td key={c} className="px-1 py-2 text-center">
                       {l ? (
                         <span
                           className={`inline-block min-w-9 rounded-full px-1.5 py-0.5 text-xs font-semibold tabular-nums ${levelStyle(l.level, l.max)} ${levelsStale ? "opacity-50" : ""}`}
-                          title={`${CRITERION_NAMES[c]}: ${l.level} of ${l.max} on the draft${levelsStale ? " (out of date — regenerate the feedback)" : ""}`}
+                          title={`${nameOf(c)}: ${l.level} of ${l.max} on the draft${levelsStale ? " (out of date — regenerate the feedback)" : ""}`}
                         >
                           {l.level}/{l.max}
                         </span>
@@ -301,7 +314,7 @@ export function IaRoster({
                 <td className="whitespace-nowrap px-2 py-2 text-center font-semibold tabular-nums text-slate-700">
                   {draftLevels ? (
                     <span title={levelsStale ? "Out of date — regenerate the feedback" : "Draft total"} className={levelsStale ? "text-slate-400" : ""}>
-                      {draftLevels.reduce((s, x) => s + x.level, 0)}/20{levelsStale ? " ↻" : ""}
+                      {draftLevels.reduce((s, x) => s + x.level, 0)}/{total}{levelsStale ? " ↻" : ""}
                     </span>
                   ) : (
                     <span className="font-normal text-slate-300">–</span>

@@ -12,6 +12,8 @@ import {
   resolveFlag,
   toggleStepOmitted,
   acceptLineAsIs,
+  addStep,
+  emptyTranscript,
 } from "@/lib/submissions/transcript-edits";
 import { useRouter } from "next/navigation";
 import type {
@@ -31,12 +33,14 @@ import type {
 import type { SubmissionNav } from "@/lib/submissions/nav";
 import type { DpGradingRow } from "@/lib/submissions/dp-grading";
 import { Breadcrumb } from "@/app/_components/Breadcrumb";
-import { PageViewer } from "./PageViewer";
+import { SubmissionFilesViewer } from "./SubmissionFilesViewer";
+import type { FileTab } from "@/lib/intake/file-tabs";
 import { DpQuestionPanel } from "./DpQuestionPanel";
 import { DpMarksSummary } from "./DpMarksSummary";
-import { DpOutputsPanel } from "./DpOutputsPanel";
+import { DpCoverSummary, dpTotals } from "./CoverSummary";
 import { ReportEditor } from "./ReportEditor";
 import { applySheetMarksAction, keepAppMarkAction } from "@/lib/marks-import/actions";
+import { useResumePaperRun } from "@/app/_components/useResumePaperRun";
 
 type PipelineEndpoint = "transcribe" | "grade" | "report";
 
@@ -90,6 +94,7 @@ export function DpReviewClient({
   sheetDifferences,
   report,
   nav,
+  fileTabs,
 }: {
   submission: SubmissionRow;
   assessment: AssessmentRow;
@@ -102,6 +107,8 @@ export function DpReviewClient({
   sheetDifferences: SheetDifference[];
   report: ReportRow | null;
   nav: SubmissionNav;
+  /** One tab per file the student handed in (projects); a plain scan has one. */
+  fileTabs: FileTab[];
 }) {
   const router = useRouter();
   const studentName = student?.name ?? "the student";
@@ -218,9 +225,12 @@ export function DpReviewClient({
   >({});
 
   const [savingReport, setSavingReport] = useState(false);
+  const [reportSaveFailed, setReportSaveFailed] = useState(false);
   const [approving, setApproving] = useState(false);
 
   const [running, setRunning] = useState<PipelineEndpoint | null>(null);
+  // A step still running on the server (left earlier, or from the class run) shows as running here.
+  useResumePaperRun(submission.id, running, setRunning, (s) => (s === "transcribe" || s === "grade" || s === "report" ? s : null));
   const [pipelineError, setPipelineError] = useState<string | null>(null);
   const [gradeUnresolved, setGradeUnresolved] = useState<string[] | null>(null);
 
@@ -243,7 +253,12 @@ export function DpReviewClient({
   /** Applies an edit to one question's transcript and queues it to save. */
   function editTranscript(questionId: number, edit: (t: TranscriptQuestion) => TranscriptQuestion) {
     autosave.markDirty(questionId);
-    setTranscriptMap((m) => (m[questionId] ? { ...m, [questionId]: edit(m[questionId]) } : m));
+    setTranscriptMap((m) => {
+      // A question with no transcript at all starts from an empty one, so the
+      // teacher can type the working in herself.
+      const number = questions.find((q) => q.id === questionId)?.number ?? "";
+      return { ...m, [questionId]: edit(m[questionId] ?? emptyTranscript(number)) };
+    });
   }
 
   async function toggleMark(questionId: number, markId: string, nextAwarded: boolean) {
@@ -294,6 +309,7 @@ export function DpReviewClient({
   async function saveReport() {
     if (!sections) return;
     setSavingReport(true);
+    setReportSaveFailed(false);
     try {
       const res = await fetch("/api/review/report", {
         method: "POST",
@@ -304,6 +320,9 @@ export function DpReviewClient({
         const json = await res.json();
         setSections(json.report.sections);
         setReportStatus(json.report.status);
+      } else {
+        setReportSaveFailed(true);
+        setPipelineError("The report could not be saved, so nothing was changed. Try again.");
       }
     } finally {
       setSavingReport(false);
@@ -485,12 +504,25 @@ export function DpReviewClient({
         </a>
       </div>
 
+      <p className="mb-2 text-sm text-slate-700">
+        {!student
+          ? "Next: assign this paper to a student on the papers page. It cannot be read until it has one."
+          : transcripts.length === 0
+          ? "Next: have the app read this paper."
+          : dpGradings.length === 0
+            ? "Next: check anything it could not read below, then have the app mark it."
+            : !sections
+              ? "Next: check the marks below, then have the app write the report."
+              : reportStatus === "approved"
+                ? "This paper is approved. The buttons here run a step again."
+                : "Next: check the marks and the report below, then approve at the bottom. The buttons here run a step again."}
+      </p>
       <div className="mb-6 flex flex-wrap items-center gap-3 rounded-lg border border-slate-200 bg-white p-4">
         <button
           type="button"
           onClick={() => runPipeline("transcribe")}
           disabled={running !== null}
-          className="rounded-md bg-slate-900 px-3 py-1.5 text-sm font-medium text-white hover:bg-slate-700 disabled:opacity-50"
+          className={(transcripts.length === 0 ? "transcribe" : dpGradings.length === 0 ? "grade" : !sections ? "report" : null) === "transcribe" ? "rounded-md bg-blue-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50" : "rounded-md border border-slate-300 px-3 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50"}
         >
           {running === "transcribe" ? "Transcribing…" : "Run transcription"}
         </button>
@@ -498,7 +530,7 @@ export function DpReviewClient({
           type="button"
           onClick={() => runPipeline("grade")}
           disabled={running !== null}
-          className="rounded-md bg-slate-900 px-3 py-1.5 text-sm font-medium text-white hover:bg-slate-700 disabled:opacity-50"
+          className={(transcripts.length === 0 ? "transcribe" : dpGradings.length === 0 ? "grade" : !sections ? "report" : null) === "grade" ? "rounded-md bg-blue-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50" : "rounded-md border border-slate-300 px-3 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50"}
         >
           {running === "grade" ? "Grading…" : "Run grading"}
         </button>
@@ -506,7 +538,7 @@ export function DpReviewClient({
           type="button"
           onClick={() => runPipeline("report")}
           disabled={running !== null}
-          className="rounded-md bg-slate-900 px-3 py-1.5 text-sm font-medium text-white hover:bg-slate-700 disabled:opacity-50"
+          className={(transcripts.length === 0 ? "transcribe" : dpGradings.length === 0 ? "grade" : !sections ? "report" : null) === "report" ? "rounded-md bg-blue-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50" : "rounded-md border border-slate-300 px-3 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50"}
         >
           {running === "report" ? "Generating…" : "Generate report"}
         </button>
@@ -543,10 +575,11 @@ export function DpReviewClient({
       <div className="grid grid-cols-1 gap-6 lg:flex lg:h-[calc(100vh-21rem)] lg:flex-row lg:gap-6">
         <div className="lg:h-full lg:min-h-0 lg:flex-1 lg:overflow-y-auto lg:pr-1">
           <h2 className="mb-3 text-lg font-semibold tracking-tight">Pages</h2>
-          <PageViewer
+          <SubmissionFilesViewer
             submissionId={submission.id}
             pageCount={submission.page_count}
             scratchPages={submission.scratch_pages}
+            tabs={fileTabs}
           />
         </div>
 
@@ -583,6 +616,7 @@ export function DpReviewClient({
                     onToggleStepOmitted={(stepIndex) =>
                       editTranscript(q.id, (t) => toggleStepOmitted(t, stepIndex))
                     }
+                    onAddStep={() => editTranscript(q.id, addStep)}
                     onIllegibleResolvedTextChange={(flagIndex, text) =>
                       editTranscript(q.id, (t) => resolveFlag(t, flagIndex, text))
                     }
@@ -614,9 +648,34 @@ export function DpReviewClient({
             onChange={setSections}
             onSave={saveReport}
             saving={savingReport}
+            saveFailed={reportSaveFailed}
             onApprove={approveReport}
             approving={approving}
             status={reportStatus}
+            outputs={{
+              studentName,
+              classId: student?.class_id ?? null,
+              pseudonym: studentPseudonym,
+              summary: (
+                <DpCoverSummary
+                  questions={questions}
+                  gradingByQuestionId={gradingByQuestionId}
+                  gradeFinal={result?.grade_final ?? result?.grade ?? null}
+                  pct={result?.pct ?? null}
+                />
+              ),
+              recordLine: (() => {
+                const gradeFinal = result?.grade_final ?? result?.grade ?? null;
+                if (gradeFinal === null) return null;
+                const { total, maxTotal } = dpTotals(questions, gradingByQuestionId);
+                return (
+                  <p className="mt-3 text-sm font-medium text-slate-700">
+                    Marks: <span className="font-semibold">{total} / {maxTotal}</span> · Grade to record in Toddle:{" "}
+                    <span className="font-semibold">{gradeFinal} / 7</span>
+                  </p>
+                );
+              })(),
+            }}
           />
         ) : (
           <p className="rounded border border-dashed border-slate-300 bg-slate-50 p-4 text-sm text-slate-500">
@@ -625,21 +684,6 @@ export function DpReviewClient({
         )}
       </div>
 
-      {reportStatus === "approved" && sections && (
-        <div className="mt-6">
-          <h2 className="mb-3 text-lg font-semibold tracking-tight">Outputs</h2>
-          <DpOutputsPanel
-            studentName={studentName}
-            classId={student?.class_id ?? null}
-            pseudonym={studentPseudonym}
-            questions={questions}
-            gradingByQuestionId={gradingByQuestionId}
-            gradeFinal={result?.grade_final ?? result?.grade ?? null}
-            pct={result?.pct ?? null}
-            sections={sections}
-          />
-        </div>
-      )}
     </div>
   );
 }

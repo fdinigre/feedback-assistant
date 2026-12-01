@@ -1,6 +1,11 @@
 import "server-only";
 
-import { getStudent, listQuestions, listSubmissions, listTranscripts } from "@/lib/db/queries";
+import {
+  listQuestions,
+  listSubmissions,
+  listTranscripts,
+  getStudentShown,
+} from "@/lib/db/queries";
 import { blockingFlags } from "@/lib/submissions/review-state";
 import type { SubmissionRow } from "@/lib/types";
 
@@ -34,7 +39,7 @@ type Entry = { submission: SubmissionRow; name: string };
 function orderedEligibleSubmissions(assessmentId: number): Entry[] {
   const submissions = listSubmissions(assessmentId).filter((s) => s.status !== "absent");
   const entries: Entry[] = submissions.map((submission) => {
-    const student = submission.student_id !== null ? getStudent(submission.student_id) : undefined;
+    const student = submission.student_id !== null ? getStudentShown(submission.student_id) : undefined;
     return { submission, name: student?.name ?? "" };
   });
   entries.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));

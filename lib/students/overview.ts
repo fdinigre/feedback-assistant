@@ -1,6 +1,9 @@
 import "server-only";
 
-import { listClasses, listStudents } from "@/lib/db/queries";
+import {
+  listClasses,
+  listStudentsShown,
+} from "@/lib/db/queries";
 import { computeCriterionHistory } from "@/lib/students/criterion-history";
 
 export type StudentIndexRow = {
@@ -27,7 +30,7 @@ export function listStudentsForIndex(): ClassGroup[] {
   return listClasses().map((cls) => ({
     classId: cls.id,
     className: cls.name,
-    students: listStudents(cls.id).map((s) => {
+    students: listStudentsShown(cls.id).map((s) => {
       const history = computeCriterionHistory(s.id);
       const other = history.otherGrades[history.otherGrades.length - 1]?.grade;
       return {

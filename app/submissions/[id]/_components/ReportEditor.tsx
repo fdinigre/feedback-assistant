@@ -1,6 +1,8 @@
 "use client";
 
-import { useLayoutEffect, useRef } from "react";
+import { SavedNote } from "@/app/_components/SavedNote";
+import { useLayoutEffect, useRef, useState } from "react";
+import { ReportOutputs, type ReportOutputsInfo } from "./ReportOutputs";
 import type { ReportSections, ReportStatus } from "@/lib/types";
 import { ATL_LEVELS, EVIDENCEABLE_CLUSTERS } from "@/lib/atl/rubric";
 
@@ -114,18 +116,26 @@ export function ReportEditor({
   onChange,
   onSave,
   saving,
+  saveFailed,
   onApprove,
   approving,
   status,
+  outputs,
 }: {
   sections: ReportSections;
   onChange: (sections: ReportSections) => void;
   onSave: () => void;
   saving: boolean;
+  /** The last save did not go through; no "Saved" is shown for it. */
+  saveFailed?: boolean;
   onApprove: () => void;
   approving: boolean;
   status: ReportStatus | null;
+  /** Once approved, the report is shown ready to copy instead of as an editor (Edit reopens it). */
+  outputs?: ReportOutputsInfo;
 }) {
+  const [editing, setEditing] = useState(false);
+  const showOutputs = status === "approved" && !!outputs && !editing;
   const words = wordCount(sections.feedbackComment);
   const wordsOutOfRange = words > 0 && (words < 60 || words > 100);
 
@@ -134,6 +144,20 @@ export function ReportEditor({
     <div id="report" className="scroll-mt-4 space-y-5 rounded-lg border border-slate-200 bg-white p-5">
       <div className="flex items-center justify-between">
         <h2 className="text-lg font-semibold tracking-tight">Report</h2>
+        <div className="flex items-center gap-2">
+        {status === "approved" && outputs && (
+          <button
+            type="button"
+            onClick={() => {
+              if (editing) onSave();
+              setEditing(!editing);
+            }}
+            disabled={saving}
+            className="rounded-md border border-slate-300 px-3 py-1 text-xs font-medium hover:bg-slate-100 disabled:opacity-50"
+          >
+            {editing ? (saving ? "Saving…" : "Save and close") : "Edit"}
+          </button>
+        )}
         {status && (
           <span
             className={`rounded px-2 py-0.5 text-xs font-semibold uppercase ${
@@ -145,12 +169,29 @@ export function ReportEditor({
             {status}
           </span>
         )}
+        </div>
       </div>
 
-      <div>
-        <h3 className="text-sm font-semibold uppercase tracking-wide text-slate-500">
+      {showOutputs && outputs ? (
+        <>
+          {saveFailed && (
+            <p className="rounded border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-800">
+              Your last change was not saved. Click Edit, then Save and close again.
+            </p>
+          )}
+          <ReportOutputs sections={sections} info={outputs} />
+        </>
+      ) : (
+      <>
+
+      {/* For the teacher only, and empty for a student with no external data: one click away. */}
+      <details>
+        <summary className="cursor-pointer text-sm font-semibold uppercase tracking-wide text-slate-500">
           Data Correlation (Internal Insight)
-        </h3>
+          <span className="ml-2 text-xs font-normal normal-case tracking-normal text-slate-600">
+            {sections.dataCorrelation ? "written — for you only" : "nothing on file"}
+          </span>
+        </summary>
         <AutoTextarea
           value={sections.dataCorrelation ?? ""}
           onChange={(value) =>
@@ -160,7 +201,7 @@ export function ReportEditor({
           placeholder="No external data (MAP/CAT4) on file for this student."
           className="mt-2 w-full rounded border border-slate-300 px-2 py-1.5 text-sm"
         />
-      </div>
+      </details>
 
       <EditableList
         label="Strengths"
@@ -205,13 +246,13 @@ export function ReportEditor({
       {/* The comment above carries one ATL skill in ordinary words. This says
           which, so it is reportable later — and it is never shown to the
           student, which is why the evidence line can be blunt. */}
-      <div className="rounded-md border border-slate-200 bg-slate-50 p-3">
-        <div className="flex flex-wrap items-baseline justify-between gap-2">
-          <h3 className="text-sm font-semibold uppercase tracking-wide text-slate-500">
-            Approach to learning
-          </h3>
-          <span className="text-xs text-slate-500">Yours, not the student&rsquo;s</span>
-        </div>
+      <details className="rounded-md border border-slate-200 bg-slate-50 p-3">
+        <summary className="cursor-pointer text-sm font-semibold uppercase tracking-wide text-slate-500">
+          Approach to learning
+          <span className="ml-2 text-xs font-normal normal-case tracking-normal text-slate-600">
+            {sections.atlFocus ? "recorded — yours, not the student’s" : "nothing recorded — yours, not the student’s"}
+          </span>
+        </summary>
         {sections.atlFocus ? (
           <div className="mt-2 flex flex-wrap items-center gap-2 text-sm">
             <span className="rounded bg-slate-200 px-2 py-0.5 font-medium">
@@ -268,7 +309,7 @@ export function ReportEditor({
             ))}
           </div>
         )}
-      </div>
+      </details>
 
       <div className="rounded-md border border-indigo-200 bg-indigo-50/60 p-3">
         <h3 className="text-sm font-semibold uppercase tracking-wide text-slate-500">
@@ -276,8 +317,8 @@ export function ReportEditor({
         </h3>
         <p className="mt-1 text-xs text-slate-500">
           Longer, plain-language version for the student: a short intro plus what went well, what to
-          work on, and next steps. Copy it with the student&rsquo;s name filled in from Outputs (after
-          approving).
+          work on, and next steps. Once approved, it is shown here ready to copy, with the student&rsquo;s
+          name filled in.
         </p>
         <AutoTextarea
           value={sections.toddleReport ?? ""}
@@ -286,21 +327,29 @@ export function ReportEditor({
           placeholder="Generate the report to fill this in, or write it yourself."
           className="mt-2 w-full rounded border border-slate-300 px-2 py-1.5 text-sm"
         />
-        <h3 className="mt-4 text-sm font-semibold uppercase tracking-wide text-slate-500">
-          Maths gem practice prompt
-        </h3>
+        {/* Only for classes that have "Ask AI for practice" on (class page, Reports). */}
+        {sections.gemPrompt?.trim() && (
+        <details className="mt-4">
+          <summary className="cursor-pointer text-sm font-semibold uppercase tracking-wide text-slate-500">
+            Ask AI for practice
+            <span className="ml-2 text-xs font-normal normal-case tracking-normal text-slate-600">
+              written — copied on its own
+            </span>
+          </summary>
         <p className="mt-1 text-xs text-slate-500">
-          In the student&rsquo;s own voice, for them to paste into their maths Gemini gem: practice
-          questions like the ones they got wrong, one per next step. It goes to Toddle under the report,
-          and never holds a name.
+          In the student&rsquo;s own voice, for them to paste into their AI study helper: practice like
+          the parts they got wrong, one item per next step. It is copied separately from the Toddle comment,
+          and never holds a name. Turn it on or off for a class on the class page, under Reports.
         </p>
         <AutoTextarea
           value={sections.gemPrompt ?? ""}
           onChange={(value) => onChange({ ...sections, gemPrompt: value })}
           minRows={6}
-          placeholder="Generate the report to fill this in, or leave it empty to send the report alone."
+          placeholder="Empty it to send no practice prompt for this student."
           className="mt-2 w-full rounded border border-slate-300 px-2 py-1.5 text-sm"
         />
+        </details>
+        )}
       </div>
 
       <div className="flex items-center gap-3 border-t border-slate-100 pt-4">
@@ -310,8 +359,9 @@ export function ReportEditor({
           disabled={saving}
           className="rounded-md border border-slate-300 px-3 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50"
         >
-          {saving ? "Saving…" : "Save draft"}
+          {saving ? "Saving…" : status === "approved" ? "Save changes" : "Save draft"}
         </button>
+        <SavedNote pending={saving} error={saveFailed} />
         <button
           type="button"
           onClick={onApprove}
@@ -324,7 +374,14 @@ export function ReportEditor({
               ? "Approving…"
               : "Approve report"}
         </button>
+        {status !== "approved" && (
+          <span className="text-sm text-slate-600">
+            Approving records every mark and level on this paper as yours.
+          </span>
+        )}
       </div>
+      </>
+      )}
     </div>
   );
 }

@@ -14,17 +14,18 @@ import {
   updateQuestion,
   upsertDpResult,
 } from "@/lib/db/queries";
+import { courseOfAssessment, libraryTargets, resolveTargetWordings, targetCourseOfAssessment } from "@/lib/learning-targets/prompt";
 import type { DpQuestionScheme, GradeBoundary } from "@/lib/types";
 import { computeDpGrade } from "@/lib/pipeline/grade-dp-core";
 import { refreshDpResults } from "@/lib/submissions/dp-grading";
 import { parseMarkscheme } from "@/lib/pipeline/ms-parse";
-import { extractCoverTargets, matchTargetsToQuestions } from "@/lib/assessment/cover-targets";
+import { extractCoverTargets, matchTargetsToQuestions, suggestTargetsFromQuestions } from "@/lib/assessment/cover-targets";
 import { validateBoundaries } from "@/lib/assessment/dp-boundaries";
 import { clearParseApproved, markParseApproved, saveDpFile } from "@/lib/assessment/dp-paths";
 import { syncAssessmentStatus } from "@/lib/assessment/completeness";
 import { dropQuestionWarnings } from "@/lib/intake/batch";
 
-export type DpFormState = { error: string | null };
+export type DpFormState = { error: string | null; done?: string };
 
 /** Normalize a model-returned question label ("Question 1", "Q1", "1.") to the bare number. */
 function normalizeQNumber(s: string): string {
@@ -202,10 +203,20 @@ export async function extractCoverTargetsAction(
   if (result.targets.length > 0 && result.mapping.length > 0) {
     const questions = listQuestions(assessmentId);
     const byNumber = new Map(questions.map((q) => [normalizeQNumber(q.number), q]));
+    const resolved = await resolveTargetWordings(
+      assessment.grade,
+      courseOfAssessment(assessment),
+      result.mapping.map((m) => m.target)
+    );
     for (const entry of result.mapping) {
       const question = byNumber.get(normalizeQNumber(entry.questionNumber));
       if (!question) continue;
-      const target = findOrCreateLearningTarget({ grade: assessment.grade, name: entry.target });
+      const name = resolved.get(entry.target.trim()) ?? entry.target;
+      const target = findOrCreateLearningTarget({
+        grade: assessment.grade,
+        name,
+        course: targetCourseOfAssessment(assessment),
+      });
       updateQuestion(question.id, { learning_target_id: target.id });
     }
   }
@@ -238,14 +249,73 @@ export async function matchTargetsAction(
     return { error: "Couldn't confidently match any question — set them by hand below." };
   }
   const byNumber = new Map(listQuestions(assessmentId).map((q) => [normalizeQNumber(q.number), q]));
+  const resolved = await resolveTargetWordings(
+    assessment.grade,
+    courseOfAssessment(assessment),
+    mapping.map((m) => m.target)
+  );
   for (const entry of mapping) {
     const question = byNumber.get(normalizeQNumber(entry.questionNumber));
     if (!question) continue;
-    const target = findOrCreateLearningTarget({ grade: assessment.grade, name: entry.target });
+    const name = resolved.get(entry.target.trim()) ?? entry.target;
+    const target = findOrCreateLearningTarget({
+      grade: assessment.grade,
+      name,
+      course: targetCourseOfAssessment(assessment),
+    });
     updateQuestion(question.id, { learning_target_id: target.id });
   }
   refresh(assessmentId);
   return { error: null };
+}
+
+/**
+ * No targets on the cover: the AI reads each question and picks the closest target from the
+ * teacher's library, or proposes a new wording that waits for approval. Only questions with
+ * no target yet are filled, so a choice the teacher made is never overwritten.
+ */
+export async function suggestTargetsAction(assessmentId: number, _prev: DpFormState): Promise<DpFormState> {
+  const assessment = getAssessment(assessmentId);
+  if (!assessment) return { error: "Assessment not found." };
+  const library = libraryTargets(assessment.grade).filter((t) => t.code);
+  let mapping;
+  try {
+    mapping = await suggestTargetsFromQuestions(
+      assessmentId,
+      library.map((t) => ({ code: t.code!, name: t.name, unit: t.unit }))
+    );
+  } catch (err) {
+    return { error: (err as Error).message };
+  }
+  const byCode = new Map(library.map((t) => [t.code!, t]));
+  const byNumber = new Map(listQuestions(assessmentId).map((q) => [normalizeQNumber(q.number), q]));
+  let fromList = 0;
+  let proposed = 0;
+  for (const entry of mapping) {
+    const question = byNumber.get(normalizeQNumber(entry.questionNumber));
+    if (!question || question.learning_target_id !== null) continue;
+    const fromLibrary = entry.code ? byCode.get(entry.code) : undefined;
+    const target =
+      fromLibrary ??
+      findOrCreateLearningTarget({
+        grade: assessment.grade,
+        name: entry.newTarget!,
+        course: targetCourseOfAssessment(assessment),
+      });
+    if (fromLibrary) fromList++;
+    else if (target.status === "proposed") proposed++;
+    else fromList++;
+    updateQuestion(question.id, { learning_target_id: target.id });
+  }
+  refresh(assessmentId);
+  revalidatePath("/targets/library");
+  if (fromList + proposed === 0) return { error: "No question without a target got a suggestion. Set them by hand below." };
+  return {
+    error: null,
+    done: `Suggested a target for ${fromList + proposed} question${fromList + proposed === 1 ? "" : "s"}: ${fromList} from your list${
+      proposed > 0 ? `, ${proposed} new wording${proposed === 1 ? "" : "s"} waiting for your approval on the Learning targets page` : ""
+    }. Check each one below.`,
+  };
 }
 
 /** Manual fallback when the cover has no readable learning targets (spec edge case). */
@@ -269,7 +339,7 @@ export async function setQuestionLearningTarget(
   if (!assessment) return;
   const targetName = String(formData.get("learning_target_name") ?? "").trim();
   const learningTargetId = targetName
-    ? findOrCreateLearningTarget({ grade: assessment.grade, name: targetName }).id
+    ? findOrCreateLearningTarget({ grade: assessment.grade, name: targetName, course: targetCourseOfAssessment(assessment) }).id
     : null;
   updateQuestion(questionId, { learning_target_id: learningTargetId });
   refresh(assessmentId);

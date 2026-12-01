@@ -11,7 +11,10 @@ import {
   updateAssessment,
 } from "@/lib/db/queries";
 import { REFERENCE_KINDS } from "./task-document-kinds";
+import { isProject } from "./course";
 import { bandLevels, usesLevelThresholds } from "./bands";
+import { subjectKeyOf } from "@/lib/profiles/assessment-subject";
+import { criteriaJudgedOnRubric, wordingFor } from "@/lib/profiles/marking";
 import type { AssessmentRow } from "@/lib/types";
 import { isParseApproved } from "./dp-paths";
 import { validateBoundaries } from "./dp-boundaries";
@@ -74,6 +77,27 @@ export function computeCompleteness(assessmentId: number): SetupCompleteness {
   }
 
   const missing: string[] = [];
+  if (isProject(assessment)) {
+    // A project: files judged on descriptors. No questions, no key, no name mask —
+    // names in typed work are taken out as it is read. It needs the criteria and,
+    // for each, the band descriptors (or a written rubric) to judge against.
+    if (assessment.criteria.length === 0) missing.push("The criteria this project assesses.");
+    const rubrics = listRubrics(assessmentId);
+    // Outside mathematics there is no built-in reading of a project's files: the
+    // teacher says, per criterion, how it is judged from them.
+    const ownWords = !wordingFor(subjectKeyOf(assessment)).mathematics;
+    for (const criterion of assessment.criteria) {
+      const notes = rubrics.some((r) => r.criterion === criterion && r.content.trim().length > 0);
+      if (ownWords && !notes) {
+        missing.push(`How Criterion ${criterion} is judged from the files (the rubric notes under its descriptors).`);
+        continue;
+      }
+      if (listRubricDescriptors(assessmentId, criterion).length > 0) continue;
+      if (notes) continue;
+      missing.push(`Band descriptors or a task-specific rubric for Criterion ${criterion}.`);
+    }
+    return { ready: missing.length === 0, missing };
+  }
   const questions = listQuestions(assessmentId);
 
   if (questions.length === 0) {
@@ -99,6 +123,10 @@ export function computeCompleteness(assessmentId: number): SetupCompleteness {
     missing.push(`Point thresholds for level(s) ${missingLevels.join(", ")}.`);
   }
 
+  // The criteria judged against a rubric: B and D in mathematics; in another subject
+  // every criterion whose level does not come from points. Criterion A joins them
+  // when the teacher has chosen descriptors over points for this task.
+  const needsRubric = criteriaJudgedOnRubric(assessment, subjectKeyOf(assessment));
   const hasWholeAssessmentSolution = listWorkedSolutions(assessmentId).some(
     (ws) => ws.question_id === null && ws.content.trim().length > 0
   );
@@ -110,7 +138,7 @@ export function computeCompleteness(assessmentId: number): SetupCompleteness {
   );
   if (!hasWholeAssessmentSolution && !hasReferenceDocument) {
     missing.push(
-      assessment.criteria.some((c) => c === "B" || c === "D")
+      needsRubric.length > 0
         ? "A worked solution or an exemplar (upload one with the task documents, or write notes under Worked solution)."
         : "A whole-assessment worked solution."
     );
@@ -122,7 +150,7 @@ export function computeCompleteness(assessmentId: number): SetupCompleteness {
   // descriptors are already on file over a box that only restates them.
   const rubrics = listRubrics(assessmentId);
   for (const criterion of assessment.criteria) {
-    if (criterion !== "B" && criterion !== "D") continue;
+    if (!needsRubric.includes(criterion)) continue;
     if (listRubricDescriptors(assessmentId, criterion).length > 0) continue;
     const rubric = rubrics.find((r) => r.criterion === criterion && r.content.trim().length > 0);
     if (!rubric) {

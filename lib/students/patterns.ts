@@ -10,9 +10,9 @@ import {
 } from "@/lib/db/queries";
 import { injectNameSections } from "@/lib/render/names";
 import { listGradedSubmissions } from "@/lib/students/shared";
-import { computeMastery } from "@/lib/students/mastery";
+import { computeMasteryByUnit } from "@/lib/students/mastery";
 import { listErrorTags } from "@/lib/db/queries";
-import { MECHANISM_BY_ID } from "@/lib/errors/taxonomy";
+import { mistakeCategoryDefs } from "@/lib/db/mistake-categories";
 import { CORE_SKILL_BY_ID } from "@/lib/errors/core-skills";
 import type { LevelBand, StudentRow } from "@/lib/types";
 
@@ -57,6 +57,8 @@ export function computeAreasForImprovement(studentId: number, student: StudentRo
  */
 export type Recurrence = {
   kind: "target";
+  /** The unit the target was weak in; null when the tasks have no unit. */
+  unit: string | null;
   text: string;
   detail: string;
   /** How many separate pieces of work it has shown up on. */
@@ -69,17 +71,22 @@ const MIN_TARGET_MARKS = 4;
 export function computeRecurrences(studentId: number): Recurrence[] {
   const out: Recurrence[] = [];
 
-  for (const row of computeMastery(studentId)) {
-    if (row.assessmentTitles.length < 2) continue;
-    if (row.max < MIN_TARGET_MARKS || row.pct >= WEAK_PCT) continue;
-    out.push({
-      kind: "target",
-      text: row.name,
-      detail: `${row.earned} of ${row.max} marks across ${row.questionCount} question${
-        row.questionCount === 1 ? "" : "s"
-      } · ${row.assessmentTitles.join(", ")}`,
-      occurrences: row.assessmentTitles.length,
-    });
+  // One unit at a time: a target is weak "on more than one task" when two tasks
+  // in the same unit found it weak, not when an old unit and a new one did.
+  for (const group of computeMasteryByUnit(studentId)) {
+    for (const row of group.rows) {
+      if (row.assessmentTitles.length < 2) continue;
+      if (row.max < MIN_TARGET_MARKS || row.pct >= WEAK_PCT) continue;
+      out.push({
+        kind: "target",
+        unit: group.unit,
+        text: row.name,
+        detail: `${row.earned} of ${row.max} marks across ${row.questionCount} question${
+          row.questionCount === 1 ? "" : "s"
+        } · ${row.assessmentTitles.join(", ")}`,
+        occurrences: row.assessmentTitles.length,
+      });
+    }
   }
 
   return out.sort((a, b) => b.occurrences - a.occurrences || a.text.localeCompare(b.text));
@@ -148,8 +155,9 @@ export function computeCommonMistakes(studentId: number, perSide = 3): CommonMis
     hasErrorTags
   );
   const out: CommonMistake[] = [];
+  const categoryById = new Map(mistakeCategoryDefs().map((m) => [m.id, m]));
   for (const [id, entry] of tallies) {
-    const mechanism = MECHANISM_BY_ID.get(id);
+    const mechanism = categoryById.get(id);
     if (!mechanism || entry.questions < 2) continue;
     out.push({
       text: mechanism.name,
@@ -247,4 +255,66 @@ export function computeCoreSkills(studentId: number): CoreSkillStanding[] {
       b.questions - a.questions ||
       a.name.localeCompare(b.name)
   );
+}
+
+/** One kind of mistake across a group of students, for the class trends view. */
+export type MistakeTrend = {
+  id: string;
+  name: string;
+  about: "maths" | "question";
+  /** Students it came up for. */
+  students: number;
+  /** Questions it came up on, across those students. */
+  questions: number;
+  /** Students whose latest sorted paper still shows it. */
+  stillOnLatest: number;
+  assessmentTitles: string[];
+  quotes: string[];
+};
+
+/**
+ * Kinds of mistake across a group of students and all their tasks: the class
+ * view of what computeCommonMistakes gives one student. Every kind that came up
+ * at all is counted (a class-wide slip seen once per student is still a trend);
+ * the ones still on students' latest papers come first, then the most students.
+ */
+export function computeMistakeTrends(studentIds: number[]): {
+  rows: MistakeTrend[];
+  studentsSorted: number;
+} {
+  const categoryById = new Map(mistakeCategoryDefs().map((m) => [m.id, m]));
+  const byId = new Map<string, MistakeTrend>();
+  let studentsSorted = 0;
+  for (const studentId of studentIds) {
+    const { tallies, papersSince } = tallyTags(
+      studentId,
+      (id) => listErrorTags(id).map((t) => ({ key: t.mechanism, quote: t.quote })),
+      hasErrorTags
+    );
+    if (listGradedSubmissions(studentId).some((p) => hasErrorTags(p.submission.id))) studentsSorted += 1;
+    for (const [id, entry] of tallies) {
+      const kind = categoryById.get(id);
+      if (!kind) continue;
+      const row = byId.get(id) ?? {
+        id,
+        name: kind.name,
+        about: kind.about,
+        students: 0,
+        questions: 0,
+        stillOnLatest: 0,
+        assessmentTitles: [],
+        quotes: [],
+      };
+      row.students += 1;
+      row.questions += entry.questions;
+      if (papersSince(entry.lastIndex) === 0) row.stillOnLatest += 1;
+      for (const t of entry.titles) if (!row.assessmentTitles.includes(t)) row.assessmentTitles.push(t);
+      for (const q of entry.quotes) if (row.quotes.length < 8 && !row.quotes.includes(q)) row.quotes.push(q);
+      byId.set(id, row);
+    }
+  }
+  const rows = [...byId.values()].sort(
+    (a, b) => b.stillOnLatest - a.stillOnLatest || b.students - a.students || b.questions - a.questions || a.name.localeCompare(b.name)
+  );
+  return { rows, studentsSorted };
 }

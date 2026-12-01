@@ -9,6 +9,7 @@ import type { Measure, PriorYear } from "@/lib/students/background";
 import type { ConferenceBrief } from "@/lib/students/conference";
 import type { PotentialVsAttainment } from "@/lib/students/potential";
 import type { ClassRow, Criterion } from "@/lib/types";
+import { criterionNames } from "@/lib/profiles/subjects";
 
 /**
  * One student, laid out for the ten minutes you have with their parent.
@@ -21,12 +22,6 @@ import type { ClassRow, Criterion } from "@/lib/types";
  * being turned around.
  */
 
-const CRITERION_NAMES: Record<string, string> = {
-  A: "Knowing and understanding",
-  B: "Investigating patterns",
-  C: "Communicating",
-  D: "Applying mathematics in real-life contexts",
-};
 
 const MYP_CRITERIA: Criterion[] = ["A", "B", "C", "D"];
 
@@ -107,6 +102,8 @@ export function ConferenceProfile({
 }) {
   const first = firstNameOf(brief.student.name);
   const isDp = cls?.programme === "DP";
+  // The class's subject names its criteria; no subject set is mathematics, as always.
+  const CRITERION_NAMES = criterionNames(cls?.subject) as Record<string, string>;
   const assessedCount = brief.criteria.reduce((n, c) => n + c.points.length, 0) + brief.otherGrades.length;
 
   // The criterion with the most ground to make up carries the amber accent —

@@ -1,6 +1,8 @@
 import "server-only";
 
-import { listStudents } from "@/lib/db/queries";
+import {
+  listStudentsShown,
+} from "@/lib/db/queries";
 import { computeSubmissionGrade, formatCompact } from "@/lib/students/grade-cell";
 import { listGradedSubmissions } from "@/lib/students/shared";
 
@@ -21,7 +23,7 @@ export type ClassGradebook = { columns: GradebookColumn[]; rows: GradebookRow[] 
  * assessments any student in the class has been graded on, oldest first.
  */
 export function computeClassGradebook(classId: number): ClassGradebook {
-  const students = listStudents(classId);
+  const students = listStudentsShown(classId);
   const columnMap = new Map<number, GradebookColumn & { sortKey: string }>();
   const rows: GradebookRow[] = [];
 

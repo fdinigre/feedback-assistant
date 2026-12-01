@@ -69,5 +69,56 @@ export function extractFirstJson(raw: string): string {
 /** Extracts and parses the first balanced JSON value from arbitrary text. */
 export function parseJson<T>(raw: string): T {
   const slice = extractFirstJson(raw);
-  return JSON.parse(slice) as T;
+  try {
+    return JSON.parse(slice) as T;
+  } catch (err) {
+    // Long prose answers often arrive with real line breaks or tabs inside a string
+    // ("Bad control character in string literal"). Escaping them is lossless, so
+    // try that before giving up; if it changes nothing, the first error stands.
+    const repaired = escapeControlCharsInStrings(slice);
+    if (repaired === slice) throw err;
+    return JSON.parse(repaired) as T;
+  }
+}
+
+/**
+ * Escapes raw control characters (line breaks, tabs, …) found INSIDE JSON string
+ * literals, which strict JSON forbids. Whitespace between values is left alone.
+ */
+export function escapeControlCharsInStrings(json: string): string {
+  let out = "";
+  let inString = false;
+  let escaped = false;
+  for (let i = 0; i < json.length; i++) {
+    const c = json[i];
+    if (!inString) {
+      if (c === '"') inString = true;
+      out += c;
+      continue;
+    }
+    if (escaped) {
+      escaped = false;
+      // A backslash followed by a real line break: keep it as an escaped line break.
+      out += c === "\n" ? "n" : c === "\r" ? "r" : c === "\t" ? "t" : c;
+      continue;
+    }
+    if (c === "\\") {
+      escaped = true;
+      out += c;
+      continue;
+    }
+    if (c === '"') {
+      inString = false;
+      out += c;
+      continue;
+    }
+    const code = c.charCodeAt(0);
+    if (code < 0x20) {
+      out +=
+        c === "\n" ? "\\n" : c === "\r" ? "\\r" : c === "\t" ? "\\t" : "\\u" + code.toString(16).padStart(4, "0");
+      continue;
+    }
+    out += c;
+  }
+  return out;
 }

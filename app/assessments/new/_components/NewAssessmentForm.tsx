@@ -5,6 +5,7 @@ import Link from "next/link";
 import { createAssessment, type FormState } from "@/lib/assessment/actions";
 import { ALL_CRITERIA } from "@/lib/assessment/criteria";
 import { classLabel } from "@/lib/assessment/course";
+import { criterionNames } from "@/lib/profiles/subjects";
 import type { ClassRow, Criterion, Programme } from "@/lib/types";
 
 const initialState: FormState = { error: null };
@@ -14,14 +15,18 @@ const CHOICES: { value: Programme; label: string }[] = [
   { value: "DP", label: "DP" },
 ];
 
-/** How an MYP task is marked: levels on the criteria, or a score out of a total. */
-type MypMarking = "criteria" | "points";
+/** How an MYP task is marked: levels on the criteria, a score out of a total, or a project's files on the criteria. */
+type MypMarking = "criteria" | "points" | "project";
 
-export function NewAssessmentForm({ classes }: { classes: ClassRow[] }) {
+export function NewAssessmentForm({ classes, needsGuide = [] }: { classes: ClassRow[]; needsGuide?: number[] }) {
   const [state, formAction, pending] = useActionState(createAssessment, initialState);
   const [programme, setProgramme] = useState<Programme>("MYP");
   const [marking, setMarking] = useState<MypMarking>("criteria");
   const [criteria, setCriteria] = useState<Criterion[]>([]);
+  const [classId, setClassId] = useState<number | null>(null);
+  // The chosen class's subject names its criteria (Knowing and understanding …).
+  const chosen = classes.find((c) => c.id === classId) ?? null;
+  const names = chosen ? criterionNames(chosen.subject) : null;
 
   // The class carries the grade and programme, so picking a class is what
   // determines who sits this assessment — no separate grade field to disagree with it.
@@ -30,11 +35,6 @@ export function NewAssessmentForm({ classes }: { classes: ClassRow[] }) {
       classes.filter((c) => c.programme === programme),
     [classes, programme]
   );
-
-  const cAloneError =
-    programme === "MYP" && marking === "criteria" && criteria.includes("C") && criteria.length < 2
-      ? "Criterion C can never be selected alone — pair it with another criterion (A, B, or D)."
-      : null;
 
   function toggle(c: Criterion) {
     setCriteria((prev) => (prev.includes(c) ? prev.filter((x) => x !== c) : [...prev, c]));
@@ -88,17 +88,28 @@ export function NewAssessmentForm({ classes }: { classes: ClassRow[] }) {
               required
               defaultValue=""
               key={programme}
+              onChange={(e) => setClassId(Number(e.target.value) || null)}
               className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
             >
               <option value="" disabled>
                 Select class
               </option>
               {available.map((c) => (
-                <option key={c.id} value={c.id}>
+                <option key={c.id} value={c.id} disabled={needsGuide.includes(c.id)}>
                   {classLabel(c)}
+                  {needsGuide.includes(c.id) ? " — needs its subject guide first" : ""}
                 </option>
               ))}
             </select>
+          )}
+          {available.some((c) => needsGuide.includes(c.id)) && (
+            <p className="mt-1 text-xs text-amber-800">
+              A class can be picked once its subject guide is uploaded and checked, on the{" "}
+              <Link href={`/classes/${available.find((c) => needsGuide.includes(c.id))!.id}#subject-guide`} className="underline">
+                class page
+              </Link>
+              .
+            </p>
           )}
           <p className="mt-1 text-xs text-slate-500">
             Only this class&apos;s students appear when you upload and assign scans.
@@ -141,14 +152,32 @@ export function NewAssessmentForm({ classes }: { classes: ClassRow[] }) {
                     </span>
                   </span>
                 </label>
+                <label className="flex items-start gap-2 text-sm">
+                  <input
+                    type="radio"
+                    name="marking"
+                    checked={marking === "project"}
+                    onChange={() => setMarking("project")}
+                    className="mt-1"
+                  />
+                  <span>
+                    Project
+                    <span className="block text-xs text-slate-500">
+                      Work handed in as files (a report, a document, a spreadsheet), read as typed and
+                      judged on each criterion&apos;s descriptors. No questions, no points, no answer key.
+                      In setup you say how each criterion is judged from the files.
+                    </span>
+                  </span>
+                </label>
               </div>
               {marking === "points" && <input type="hidden" name="assessment_type" value="fm_test" />}
+              {marking === "project" && <input type="hidden" name="assessment_type" value="project" />}
             </fieldset>
 
-            {marking === "criteria" && (
+            {marking !== "points" && (
               <fieldset>
                 <legend className="block text-sm font-medium text-slate-700">Criteria assessed</legend>
-                <div className="mt-2 flex gap-4">
+                <div className={`mt-2 ${names ? "space-y-1.5" : "flex gap-4"}`}>
                   {ALL_CRITERIA.map((c) => (
                     <label key={c} className="flex items-center gap-2 text-sm">
                       <input
@@ -158,14 +187,13 @@ export function NewAssessmentForm({ classes }: { classes: ClassRow[] }) {
                         onChange={() => toggle(c)}
                       />
                       Criterion {c}
+                      {names && <span className="text-slate-600">{names[c]}</span>}
                     </label>
                   ))}
                 </div>
-                <p className="mt-1 text-xs text-slate-500">
-                  Criterion C can never be selected alone — it is always assessed alongside another
-                  criterion.
-                </p>
-                {cAloneError && <p className="mt-2 text-sm text-red-600">{cAloneError}</p>}
+                {!names && (
+                  <p className="mt-1 text-xs text-slate-500">Pick the class first to see the criteria&rsquo;s names.</p>
+                )}
               </fieldset>
             )}
           </>
@@ -204,7 +232,7 @@ export function NewAssessmentForm({ classes }: { classes: ClassRow[] }) {
         <div className="flex items-center gap-3">
           <button
             type="submit"
-            disabled={pending || !!cAloneError || available.length === 0}
+            disabled={pending || available.length === 0}
             className="rounded-md bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-700 disabled:opacity-50"
           >
             {pending ? "Creating…" : "Create assessment"}

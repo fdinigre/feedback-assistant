@@ -3,7 +3,9 @@
 // reloading the page doesn't stop it. Pure apart from the job function it is
 // handed, so the checks can drive it with a stand-in.
 
-export type ClassJob = "feedback" | "math";
+// "student" is the student's written feedback alone, from the criteria as they stand.
+export type ClassJob = "feedback" | "math" | "all" | "student";
+export const CLASS_JOBS: readonly ClassJob[] = ["feedback", "math", "all", "student"];
 export type ItemState = "waiting" | "running" | "done" | "error" | "skipped";
 
 export type RunItem = {

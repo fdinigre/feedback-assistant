@@ -113,6 +113,30 @@ Proposed 2026-09-22 after reading the course; decisions confirmed the same day.
   with the school's MYP-to-grade conversion (never averaged); Toddle-ready
   comments; dossier as today.
 
+## Built (2026-11-06): the project assessment type
+
+F3 and F4 landed as `assessment_type = "project"` rather than as a one-question
+test on the paper pipeline:
+
+- Files are read as typed (`lib/project/reading.ts`): Word text, PDF text layer,
+  spreadsheet cells with formulas; one AI look at the PDF pages describes charts
+  and marks export fragments. No transcription, no transcript to correct.
+- Grading (`lib/project/grade.ts`) is one call per criterion, A–D, each against
+  its band descriptors and the whole deliverable. Criterion A has no answer key:
+  the reader recomputes from the student's own inputs and returns findings; the
+  spreadsheet audit (`lib/project/spreadsheet-audit.ts`) does the mechanical
+  part — live formulas, hard-coded cells, the Teacher Key, memo numbers traced
+  to cells — with no AI.
+- The report's feedback comment follows the rubric's rule: per criterion, the
+  current level, what reaches the next, this student's persona.
+- F7 (part): each student's client — persona, career, city, complication,
+  notes — is stored per student and edited on the class page, with dropdowns
+  from the Persona Library read once per class (`lib/clients/`). It can be
+  found in each student's latest project and confirmed. Project grading and
+  reports are told the client directly.
+- Still to come: the Money Identity Card per student; the Investing video
+  script; per-criterion trajectory.
+
 ## Build order
 
 1. F1 + F2 (+ numeric part of F5) — smallest change to what exists; the

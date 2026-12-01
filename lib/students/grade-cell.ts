@@ -4,6 +4,7 @@ import { getDpResult, listCriterionLevels } from "@/lib/db/queries";
 import { isFmTest } from "@/lib/assessment/course";
 import { formatTestScore, testScore } from "@/lib/assessment/test-score";
 import type { AssessmentRow, Criterion, SubmissionRow } from "@/lib/types";
+import { effectiveLevel } from "@/lib/assessment/ai-default";
 
 /**
  * What one student got on one assessment, as data rather than as a string.
@@ -63,7 +64,7 @@ export function computeSubmissionGrade(
     .sort((a, b) => CRIT_ORDER.indexOf(a.criterion as Criterion) - CRIT_ORDER.indexOf(b.criterion as Criterion))
     .map((l) => ({
       criterion: l.criterion,
-      level: l.level_final ?? l.level_conservative,
+      level: effectiveLevel(l, assessment),
       provisional: l.level_final === null,
     }));
   if (levels.length === 0) return { kind: "none" };

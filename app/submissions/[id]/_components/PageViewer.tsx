@@ -9,10 +9,13 @@ const STEP = 0.25;
 export function PageViewer({
   submissionId,
   pageCount,
+  pages: onlyPages,
   scratchPages,
 }: {
   submissionId: number;
   pageCount: number | null;
+  /** Show just these pages (one file of a project); all of them when omitted. */
+  pages?: number[];
   scratchPages: number[] | null;
 }) {
   const [zoom, setZoom] = useState(1);
@@ -27,7 +30,7 @@ export function PageViewer({
   }
 
   const scratchSet = new Set(scratchPages ?? []);
-  const pages = Array.from({ length: pageCount }, (_, i) => i + 1);
+  const pages = onlyPages ?? Array.from({ length: pageCount }, (_, i) => i + 1);
 
   function jumpToPage(n: number) {
     scrollRef.current?.querySelector(`[data-page="${n}"]`)?.scrollIntoView({ block: "start" });

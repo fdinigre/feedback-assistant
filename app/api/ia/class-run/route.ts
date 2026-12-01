@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { currentRun, startClassRun, stopClassRun } from "@/lib/ia/class-run";
 import { getIaExploration } from "@/lib/db/queries";
-import type { ClassJob } from "@/lib/ia/class-run-core";
+import { CLASS_JOBS, type ClassJob } from "@/lib/ia/class-run-core";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -13,7 +13,7 @@ export async function GET() {
 
 /**
  * POST /api/ia/class-run
- *   { action: "start", classId, job: "feedback" | "math", explorationIds: number[] }
+ *   { action: "start", classId, job: "feedback" | "math" | "all" | "student", explorationIds: number[] }
  *   { action: "stop" }
  */
 export async function POST(request: Request) {
@@ -21,7 +21,7 @@ export async function POST(request: Request) {
     | { action?: string; classId?: number; job?: string; explorationIds?: number[] }
     | null;
   if (body?.action === "stop") return NextResponse.json({ run: stopClassRun() });
-  if (body?.action !== "start" || typeof body.classId !== "number" || (body.job !== "feedback" && body.job !== "math") || !Array.isArray(body.explorationIds)) {
+  if (body?.action !== "start" || typeof body.classId !== "number" || !CLASS_JOBS.includes(body.job as ClassJob) || !Array.isArray(body.explorationIds)) {
     return NextResponse.json({ error: "action, classId, job and explorationIds are required." }, { status: 400 });
   }
   const items = body.explorationIds

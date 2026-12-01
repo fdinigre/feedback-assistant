@@ -3,7 +3,6 @@
 // stays a plain formatter; the caller injects the real name first.
 
 import type { ReportSections } from "@/lib/types";
-import { withGemPrompt } from "@/lib/report/gem-prompt";
 
 export function renderReportMarkdown(args: {
   studentName: string;
@@ -47,10 +46,18 @@ export function renderReportMarkdown(args: {
   lines.push(sections.feedbackComment || "_None._");
   lines.push("");
 
-  const toddle = withGemPrompt(sections.toddleReport ?? "", sections.gemPrompt);
+  const toddle = (sections.toddleReport ?? "").trim();
   if (toddle) {
     lines.push("## Student report comment (Toddle)");
     lines.push(toddle);
+    lines.push("");
+  }
+
+  // Its own section: it goes to the student's AI helper, not into Toddle.
+  const practice = (sections.gemPrompt ?? "").trim();
+  if (practice) {
+    lines.push("## Ask AI for practice");
+    lines.push(practice);
     lines.push("");
   }
 

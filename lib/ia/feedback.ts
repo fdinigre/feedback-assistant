@@ -15,12 +15,14 @@ import {
   getStudent,
   insertIaOutput,
 } from "@/lib/db/queries";
-import { iaNotesPromptBlock } from "@/lib/ia/criterion-notes";
+import { IA_NOTE_KEYS, iaNotesPromptBlock, type IaCriterionNotes } from "@/lib/ia/criterion-notes";
 import { needsTopic, saveExtractedTopic, TOPIC_INSTRUCTION } from "@/lib/ia/topic";
-import { allRubricItems, parseRubricItems, rubricItemsPromptBlock } from "@/lib/ia/rubric-items";
+import { allRubricItems, parseRubricItems, rubricItemsPromptBlock, type RubricCriterion } from "@/lib/ia/rubric-items";
 import { mathCheckPromptBlock, runMathCheck } from "@/lib/ia/math-check";
+import { teacherMarkingPromptBlock } from "@/lib/ia/calibration";
 import { IA_CRITERIA } from "@/lib/types";
-import type { IaChecklistMark, IaDraftCriterionFeedback, IaDraftFeedback, IaMathCheck, IaOutputRow } from "@/lib/types";
+import type { IaChecklistMark, IaCriterionKey, IaDraftCriterionFeedback, IaDraftFeedback, IaMathCheck, IaOutputRow } from "@/lib/types";
+import { requireIaScheme, type IaSchemeInfo } from "@/lib/ia/scheme";
 
 const RUBRIC_PATH = path.join(process.cwd(), "specs", "reference", "exploration-rubric-sl-v1.4.txt");
 const CALIBRATION_PATH = path.join(process.cwd(), "specs", "reference", "ia-calibration-notes.md");
@@ -40,12 +42,17 @@ function loadCalibration(): string {
 /** Thrown when no draft document has been uploaded yet — the precondition for this call. */
 export class MissingDraftError extends Error {}
 
-const MAX_BY_CRITERION: Record<string, number> = Object.fromEntries(
-  IA_CRITERIA.map((c) => [c.key, c.max])
-);
+/** The class's IA criteria; the maths exploration's when none is given (as always). */
+type Criteria = { key: string; name: string; max: number }[];
+const MATHS_CRITERIA: Criteria = IA_CRITERIA.map((c) => ({ key: c.key, name: c.name, max: c.max }));
 
-function criteriaSummary(): string {
-  return IA_CRITERIA.map((c) => `${c.key} (${c.name}) — max ${c.max}`).join("; ");
+function criteriaSummary(criteria: Criteria = MATHS_CRITERIA): string {
+  return criteria.map((c) => `${c.key} (${c.name}) — max ${c.max}`).join("; ");
+}
+
+/** "five" for the maths exploration, as the prompts always said. */
+function countWord(n: number): string {
+  return ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight"][n] ?? String(n);
 }
 
 function checklistBlock(checklist: string): string {
@@ -55,17 +62,36 @@ function checklistBlock(checklist: string): string {
 specific than the rubric, follow it):\n${trimmed}\n`;
 }
 
-function buildPrompt(
-  pseudonym: string,
-  draftText: string,
-  rubric: string,
-  checklist: string,
-  calibration: string,
-  guideNotes: string,
-  checklistItems: string,
-  mathBlock: string,
-  needTopic: boolean
-): string {
+/** The teacher's annotated rubric cut down to one criterion (its heading line to the next one). */
+export function rubricSectionFor(rubric: string, key: string): string {
+  const lines = rubric.replace(/\r/g, "").split("\n");
+  const isHeading = (l: string) => /^[A-E]:\s/.test(l);
+  const from = lines.findIndex((l) => l.startsWith(`${key}:`) && isHeading(l));
+  if (from < 0) return rubric;
+  let to = lines.length;
+  for (let i = from + 1; i < lines.length; i++) if (isHeading(lines[i])) { to = i; break; }
+  return lines.slice(from, to).join("\n").trim();
+}
+
+/** The IB guide notes for one criterion (plus the general ones). */
+function notesFor(notes: IaCriterionNotes, key: string): string {
+  const pick = { ...notes } as Record<string, string>;
+  for (const k of Object.keys(pick)) if (k !== "General" && k !== key) pick[k] = "";
+  return iaNotesPromptBlock(pick as IaCriterionNotes);
+}
+
+function stance(pseudonym: string, scheme?: IaSchemeInfo): string {
+  if (scheme && !scheme.mathematics) {
+    return `You are giving IB Diploma ${scheme.subjectLabel} Internal Assessment (${scheme.name}) DRAFT feedback.
+Author pseudonym: ${pseudonym}. This is the ONLY formal feedback round the IB permits before final
+submission — be thorough, specific, and actionable. The teacher will review and pass this on to the
+author, so refer to them ONLY as {{NAME}} — never write any other name.
+
+DRAFT STANCE — this is the moment to be demanding: surface every meaningful improvement that could
+lift a band, even small ones, and describe the current level honestly (the final marking round is the
+generous one; the draft is where you push). BUT judge the ${scheme.subjectLabel.toLowerCase()}, not the English — many authors are
+not native English speakers, so never lower a criterion for grammar or phrasing.`;
+  }
   return `You are giving IB Diploma Mathematics: Applications and Interpretation SL Internal Assessment
 (Mathematical Exploration) DRAFT feedback. Author pseudonym: ${pseudonym}. This is the ONLY formal
 feedback round the IB permits before final submission — be thorough, specific, and actionable. The
@@ -76,61 +102,125 @@ DRAFT STANCE — this is the moment to be demanding: surface every meaningful im
 lift a band, even small ones, and describe the current level honestly (the final marking round is the
 generous one; the draft is where you push). BUT judge the mathematics, not the English — most authors
 are not native English speakers, so never lower a criterion for grammar or phrasing (see the
-calibration notes).
+calibration notes).`;
+}
 
-Assess against these criteria (official maxima): ${criteriaSummary()}.
+/**
+ * One criterion's prompt. The criteria are judged in parallel, one call each, so a
+ * call carries only its own criterion's rubric, guide notes and checklist items (and
+ * the math check for B and E) beside the full draft and the calibration notes.
+ */
+function buildCriterionPrompt(args: {
+  key: string;
+  pseudonym: string;
+  draftText: string;
+  rubric: string;
+  checklist: string;
+  calibration: string;
+  notes: IaCriterionNotes;
+  rubricItems: RubricCriterion[];
+  meanings: Record<string, string>;
+  mathBlock: string;
+  teacherMarking: string;
+  /** The class's IA; left out for the maths exploration, whose prompt is unchanged. */
+  scheme?: IaSchemeInfo;
+}): string {
+  const { key, pseudonym, draftText, rubric, checklist, calibration, notes, rubricItems, meanings, mathBlock, teacherMarking, scheme } = args;
+  const maths = !scheme || scheme.mathematics;
+  const criteria = scheme ? scheme.criteria : MATHS_CRITERIA;
+  const def = criteria.find((c) => c.key === key)!;
+  const items = rubricItemsPromptBlock(rubricItems.filter((c) => c.criterion === key), meanings);
+  return `${stance(pseudonym, scheme)}
 
-TEACHER'S ANNOTATED RUBRIC (primary reference — use ITS descriptors, not a generic IB rubric):
-${rubric}
-${guideNotes}${checklistBlock(checklist)}${calibration ? `\nTEACHER'S CALIBRATED STANDARDS (what each top band looks like; apply with the rubric):\n${calibration}\n` : ""}
-RUBRIC CHECKLIST ITEMS (every bullet of the rubric above, each with an id):
-${checklistItems}
+You are judging ONE criterion: ${key} (${def.name}) — max ${def.max}. The other criteria (${criteriaSummary(criteria)})
+are judged separately; a problem that belongs to another criterion is counted THERE, not here${
+    maths
+      ? ` (see
+"Penalise each problem once" in the calibration notes)`
+      : ""
+  }, so name it only in passing if at all.
 
-DRAFT EXPLORATION TEXT (pseudonymized):
+${maths ? "TEACHER'S ANNOTATED RUBRIC" : "RUBRIC (from the subject guide)"} FOR CRITERION ${key} (primary reference — use ITS descriptors, not a generic IB rubric):
+${rubricSectionFor(rubric, key)}
+${notesFor(notes, key)}${checklistBlock(checklist)}${calibration ? `\nTEACHER'S CALIBRATED STANDARDS (what each top band looks like; apply with the rubric):\n${calibration}\n` : ""}
+RUBRIC CHECKLIST ITEMS for criterion ${key} (every bullet of the rubric above, each with an id):
+${items}
+
+${teacherMarking}DRAFT ${maths ? "EXPLORATION" : "REPORT"} TEXT (pseudonymized):
 ${draftText}
-${mathBlock}
-For EACH criterion A-E, decide the level the draft CURRENTLY evidences and justify it against the
-rubric, then say exactly how to reach the next band. Provide:
-- level: an integer 0..max — the level the draft currently earns on the evidence available
+${maths && (key === "B" || key === "E") ? mathBlock : ""}
+Decide the level the draft CURRENTLY evidences for criterion ${key} and justify it against the rubric,
+then say exactly how to reach the next band. Provide:
+- level: an integer 0..${def.max} — the level the draft currently earns on the evidence available
 - evidence: an array of { "quote": "<short verbatim quote from the draft>", "location": "<page or
   section, e.g. 'p. 3' or 'Reflection'>", "why": "<one sentence: what this quote shows for the
   criterion, naming the rubric descriptor it meets or falls short of — e.g. 'States the aim and
   rationale up front, so the reader knows where the exploration is going.' Never mention level
-  numbers, bands or marks: the student may read it>" } — at least one item; each quote MUST appear in
-  the draft text above. This is the evidence that grounds the level you chose.
+  numbers, bands or marks: the student may read it>", "kind": "strength" | "issue" } — at least one
+  item; each quote MUST appear in the draft text above. "issue" marks a place the author should fix
+  or rethink (only issues are highlighted on the student's copy); "strength" marks what already
+  works. This is the evidence that grounds the level you chose.
 - strengths: what is already working for this criterion, citing the evidence above
 - gaps: what is missing to reach the NEXT band up, naming the SPECIFIC rubric descriptor for that
   higher level
 - suggestions: concrete, actionable fixes the author can make before final submission to close those
-  gaps
-- checklist: the RUBRIC CHECKLIST ITEMS of this criterion (ids starting with its letter) whose
-  statement is TRUE of the draft — "evident" when fully true, "partly" when partly true. Read each item
-  as a statement about the draft, negative ones included: "No aim or rationale." is evident when the
-  draft has no aim. Leave out every item that is not true of the draft. For each item listed give
-  { "id": "<its id>", "status": "evident" | "partly", "quote": "<short verbatim quote from the draft
+  gaps. ${
+    maths
+      ? `Where a method or idea from the Mathematics: Applications and Interpretation SL syllabus would
+  suit the data or the question better than what was used, or is missing (Spearman's rank for a
+  monotonic non-linear relationship, an outlier check before fitting, a significance test, another
+  model family…), NAME it in a suggestion and say why — the student feedback is written from these`
+      : `Where a method, technique or idea from the ${scheme!.subjectLabel} course would suit the question or
+  the data better than what was used, or is missing, NAME it in a suggestion and say why — the student
+  feedback is written from these`
+  }
+- checklist: the RUBRIC CHECKLIST ITEMS above whose statement is TRUE of the draft — "evident" when
+  fully true, "partly" when partly true. Read each item as a statement about the draft, negative ones
+  included: "No aim or rationale." is evident when the draft has no aim. Leave out every item that is
+  not true of the draft. For an "evident" item give ONLY { "id": "<its id>", "status": "evident" } —
+  NO quote, NO location, NO explanation; an evident item with a quote is wrong output. For a "partly"
+  item give { "id": "<its id>", "status": "partly", "quote": "<short verbatim quote from the draft
   showing it, or "" when the item is about something missing>", "location": "<page or section, or "">",
-  "why": "<one sentence: how this quote shows the item, or what is missing — specific to the draft,
-  never a level number>" }. Every quote MUST appear in the draft text above. Where the teacher has
-  written what an item means, judge it by that meaning, not by the item's wording alone.
+  "why": "<one sentence: what is there and what is missing — specific to the draft, never a level
+  number>" }. Every quote MUST appear in the draft text above. Where the teacher has written what an
+  item means, judge it by that meaning, not by the item's wording alone.
 
-Also write:
-- summary: a short overall cover note for the teacher (2-4 sentences)
+Return ONLY strict JSON matching exactly this shape:
+{ "criterion": "${key}", "level": <0-${def.max}>, "evidence": [{ "quote": "...", "location": "...", "why": "...", "kind": "issue" }], "strengths": ["..."], "gaps": ["..."], "suggestions": ["..."], "checklist": [{ "id": "...", "status": "evident" }, { "id": "...", "status": "partly", "quote": "...", "location": "...", "why": "..." }] }
+No prose, no code fences.`;
+}
+
+/** The cover note and the first student comment, written from the five judgements (short, fast). */
+function buildSummaryPrompt(
+  pseudonym: string,
+  criteria: IaDraftCriterionFeedback[],
+  needTopic: boolean,
+  draftHead: string,
+  scheme?: IaSchemeInfo
+): string {
+  const defs = scheme ? scheme.criteria : MATHS_CRITERIA;
+  const outOf = scheme ? scheme.total : 20;
+  const total = criteria.reduce((s, c) => s + (c.level ?? 0), 0);
+  const blocks = criteria
+    .map((c) => {
+      const def = defs.find((x) => x.key === c.criterion);
+      return `${c.criterion} (${def?.name}): ${c.level}/${def?.max}\n  Strengths: ${c.strengths.join(" | ")}\n  Gaps: ${c.gaps.join(" | ")}\n  Suggestions: ${c.suggestions.join(" | ")}`;
+    })
+    .join("\n");
+  return `${stance(pseudonym, scheme)}
+
+The ${countWord(defs.length)} criteria have been judged (below). Current evidence: ${criteria.map((c) => `${c.criterion} ${c.level}`).join(", ")} = ${total}/${outOf}.
+
+${blocks}
+
+Write:
+- summary: a short overall cover note for the teacher (2-4 sentences): the current levels and the main
+  things holding the draft back.
 - toddleComment: a warm, encouraging, student-facing paragraph (3-5 sentences) the teacher can paste
   into Toddle, addressed to {{NAME}}. Name the 1-2 most important next steps in plain language. No
-  criterion letters, no marks, no jargon.
-
-${needTopic ? TOPIC_INSTRUCTION : ""}Return ONLY strict JSON matching exactly this shape (all five criteria, in order):
-{
-  "criteria": [
-    { "criterion": "A", "level": <0-4>, "evidence": [{ "quote": "...", "location": "...", "why": "..." }], "strengths": ["..."], "gaps": ["..."], "suggestions": ["..."], "checklist": [{ "id": "...", "status": "evident", "quote": "...", "location": "...", "why": "..." }] },
-    { "criterion": "B", "level": <0-4>, "evidence": [{ "quote": "...", "location": "...", "why": "..." }], "strengths": ["..."], "gaps": ["..."], "suggestions": ["..."], "checklist": [{ "id": "...", "status": "evident", "quote": "...", "location": "...", "why": "..." }] },
-    { "criterion": "C", "level": <0-3>, "evidence": [{ "quote": "...", "location": "...", "why": "..." }], "strengths": ["..."], "gaps": ["..."], "suggestions": ["..."], "checklist": [{ "id": "...", "status": "evident", "quote": "...", "location": "...", "why": "..." }] },
-    { "criterion": "D", "level": <0-3>, "evidence": [{ "quote": "...", "location": "...", "why": "..." }], "strengths": ["..."], "gaps": ["..."], "suggestions": ["..."], "checklist": [{ "id": "...", "status": "evident", "quote": "...", "location": "...", "why": "..." }] },
-    { "criterion": "E", "level": <0-6>, "evidence": [{ "quote": "...", "location": "...", "why": "..." }], "strengths": ["..."], "gaps": ["..."], "suggestions": ["..."], "checklist": [{ "id": "...", "status": "evident", "quote": "...", "location": "...", "why": "..." }] }
-  ],
-  "summary": "<string>",
-  "toddleComment": "<string>"
-}
+  criterion letters, no marks, no jargon, and never say what would raise a level.
+${needTopic ? `${TOPIC_INSTRUCTION}The start of the paper, for the title:\n${draftHead}\n` : ""}
+Return ONLY strict JSON: { "summary": "<string>", "toddleComment": "<string>"${needTopic ? ', "topic": "<string>"' : ""} }
 No prose, no code fences.`;
 }
 
@@ -189,6 +279,8 @@ export function carryTeacherInput(next: IaDraftFeedback, previous: IaDraftFeedba
         ...c,
         checklist: [...byId.values()],
         ...(old.teacherComment ? { teacherComment: old.teacherComment } : {}),
+        // Her own highlights stay through a new run; the AI's quotes are new, so a removal is not carried.
+        ...(old.ownHighlights?.length ? { ownHighlights: old.ownHighlights } : {}),
       };
     }),
   };
@@ -197,16 +289,19 @@ export function carryTeacherInput(next: IaDraftFeedback, previous: IaDraftFeedba
 function scrubDraftFeedback(
   fb: IaDraftFeedback,
   forbiddenNames: string[],
-  knownIds: Set<string> = new Set()
+  knownIds: Set<string> = new Set(),
+  /** The class's IA criteria, for each level's maximum; the maths exploration's by default. */
+  defs: Criteria = MATHS_CRITERIA
 ): IaDraftFeedback {
 
   const criteria: IaDraftCriterionFeedback[] = (fb.criteria ?? []).map((c) => ({
     criterion: c.criterion,
-    level: clampLevel(c.level ?? 0, MAX_BY_CRITERION[c.criterion] ?? 0),
+    level: clampLevel(c.level ?? 0, defs.find((x) => x.key === c.criterion)?.max ?? 0),
     evidence: (c.evidence ?? []).map((e) => ({
       quote: scrubOutput(e.quote ?? "", forbiddenNames).text,
       location: scrubOutput(e.location ?? "", forbiddenNames).text,
       ...(e.why?.trim() ? { why: scrubOutput(e.why, forbiddenNames).text } : {}),
+      ...(e.kind === "issue" || e.kind === "strength" ? { kind: e.kind } : {}),
     })),
     strengths: (c.strengths ?? []).map((s) => scrubOutput(s, forbiddenNames).text),
     gaps: (c.gaps ?? []).map((s) => scrubOutput(s, forbiddenNames).text),
@@ -225,21 +320,24 @@ function scrubDraftFeedback(
  * document (must already be pseudonymized text — see lib/ia/extract.ts) and
  * persists it as a new ia_outputs row (kind: 'draft_feedback', status: 'draft').
  */
-export async function generateDraftFeedback(explorationId: number): Promise<IaOutputRow> {
+export async function generateDraftFeedback(explorationId: number, onStage?: (stage: "math" | "criteria" | "summary") => void): Promise<IaOutputRow> {
   const exploration = getIaExploration(explorationId);
   if (!exploration) throw new Error(`generateDraftFeedback: exploration ${explorationId} not found`);
   const student = getStudent(exploration.student_id);
   if (!student) throw new Error(`generateDraftFeedback: student not found`);
+  // The class's IA: the maths exploration (everything as always), or another subject's.
+  const scheme = requireIaScheme(student.id);
+  const maths = scheme.mathematics;
   const draft = getLatestIaDocument(explorationId, "draft");
   if (!draft || !draft.text) {
     throw new MissingDraftError("No draft document uploaded yet — upload one before generating feedback.");
   }
 
   const forbiddenNames = getForbiddenNames(student.class_id);
-  const rubric = loadRubric();
-  const checklist = getIaChecklist();
-  const calibration = loadCalibration();
-  const guideNotes = iaNotesPromptBlock(getIaCriterionNotes());
+  const rubric = maths ? loadRubric() : (scheme.rubric ?? "");
+  // Her checklist, calibration notes, guide notes and item meanings are for the maths exploration.
+  const checklist = maths ? getIaChecklist() : "";
+  const calibration = maths ? loadCalibration() : "";
   const rubricItems = parseRubricItems(rubric);
   const knownIds = new Set(allRubricItems(rubricItems).keys());
 
@@ -251,7 +349,8 @@ export async function generateDraftFeedback(explorationId: number): Promise<IaOu
   // feedback still goes ahead and the screen says so.
   let mathCheck: IaMathCheck | undefined = reusableMathCheck(previous, draft.id);
   let mathCheckError: string | undefined;
-  if (!mathCheck) {
+  if (!mathCheck && maths) {
+    onStage?.("math");
     try {
       mathCheck = await runMathCheck({ explorationId, doc: draft, pseudonym: student.pseudonym, forbiddenNames });
     } catch (err) {
@@ -259,15 +358,57 @@ export async function generateDraftFeedback(explorationId: number): Promise<IaOu
     }
   }
 
-  const raw = await runClaudeJson<IaDraftFeedback & { topic?: unknown }>({
-    purpose: "ia-draft-feedback",
+  // The five criteria are judged at once, one call each (five short answers in
+  // parallel take a fraction of the time of one long one), then a short call writes
+  // the cover note and the student comment from them.
+  const mathBlock = mathCheckPromptBlock(mathCheck && scrubMathCheck(mathCheck, forbiddenNames));
+  // The guide notes are the maths exploration's; another subject's rubric carries its own descriptors.
+  const notes = maths
+    ? getIaCriterionNotes()
+    : (Object.fromEntries(IA_NOTE_KEYS.map((k) => [k, ""])) as IaCriterionNotes);
+  const meanings = maths ? getIaItemMeanings() : {};
+  const teacherMarking = teacherMarkingPromptBlock(exploration.teacher_marking);
+  onStage?.("criteria");
+  const judged = await Promise.all(
+    scheme.criteria.map((c) =>
+      runClaudeJson<IaDraftCriterionFeedback>({
+        purpose: `ia-draft-feedback-${c.key}`,
+        forbiddenNames,
+        prompt: buildCriterionPrompt({
+          key: c.key,
+          pseudonym: student.pseudonym,
+          draftText: draft.text!,
+          rubric,
+          checklist,
+          calibration,
+          notes,
+          rubricItems,
+          meanings,
+          mathBlock,
+          teacherMarking,
+          ...(maths ? {} : { scheme }),
+        }),
+      }).then((r) => ({ ...r, criterion: c.key as IaCriterionKey }))
+    )
+  );
+  const needTopic = needsTopic(exploration.topic);
+  onStage?.("summary");
+  const cover = await runClaudeJson<{ summary?: string; toddleComment?: string; topic?: unknown }>({
+    purpose: "ia-draft-feedback-summary",
     forbiddenNames,
-    prompt: buildPrompt(student.pseudonym, draft.text, rubric, checklist, calibration, guideNotes, rubricItemsPromptBlock(rubricItems, getIaItemMeanings()), mathCheckPromptBlock(mathCheck && scrubMathCheck(mathCheck, forbiddenNames)), needsTopic(exploration.topic)),
+    prompt: buildSummaryPrompt(student.pseudonym, judged, needTopic, draft.text!.slice(0, 1500), maths ? undefined : scheme),
+    model: "sonnet",
   });
+  const raw: IaDraftFeedback & { topic?: unknown } = {
+    criteria: judged,
+    summary: cover.summary ?? "",
+    toddleComment: cover.toddleComment ?? "",
+    ...(needTopic ? { topic: cover.topic } : {}),
+  };
 
   saveExtractedTopic(explorationId, raw.topic, forbiddenNames);
 
-  const scrubbed = carryTeacherInput(scrubDraftFeedback(raw, forbiddenNames, knownIds), previous);
+  const scrubbed = carryTeacherInput(scrubDraftFeedback(raw, forbiddenNames, knownIds, scheme.criteria), previous);
   return insertIaOutput({
     exploration_id: explorationId,
     kind: "draft_feedback",
@@ -299,6 +440,8 @@ export async function generateMathCheckOnly(explorationId: number): Promise<IaOu
   if (!exploration) throw new Error(`generateMathCheckOnly: exploration ${explorationId} not found`);
   const student = getStudent(exploration.student_id);
   if (!student) throw new Error(`generateMathCheckOnly: student not found`);
+  // The math check is for the maths exploration.
+  if (!requireIaScheme(student.id).mathematics) throw new Error("The math check is only for the mathematics exploration.");
   const draft = getLatestIaDocument(explorationId, "draft");
   if (!draft || !draft.text) {
     throw new MissingDraftError("No draft document uploaded yet — upload one before running the math check.");

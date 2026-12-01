@@ -1,12 +1,15 @@
 "use server";
 
-import { isFmTest } from "./course";
+import { classGuideState } from "@/lib/guides/class-ready";
+import { getSubject } from "@/lib/profiles/subjects";
+import { isFmTest, isProject } from "./course";
 import { cleanReportInstructions, isReportInstructionsMode } from "@/lib/report/instructions";
 import { proposeAnswerKey, type ProposeKeyResult } from "./propose-key";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 
 import {
+  setSolutionRole,
   countCriterionLevels,
   createDpAssessment,
   deleteLevelThreshold,
@@ -33,11 +36,13 @@ import {
   deleteAssessmentCascade,
   listWorkedSolutions,
   updateAssessment,
+  convertAssessmentToProject,
   updateQuestion,
   updateRubric,
   updateWorkedSolution,
   upsertLevelThreshold,
 } from "@/lib/db/queries";
+import { courseOfAssessment, libraryPromptBlock, libraryTargets, targetCourseOfAssessment } from "@/lib/learning-targets/prompt";
 import type {
   AssessmentRow,
   Criterion,
@@ -50,7 +55,10 @@ import type {
 import { ALL_CRITERIA, validateCriteria } from "./criteria";
 import { readPaperText } from "./paper-extract";
 import { LEVEL_BANDS, usesLevelThresholds } from "./bands";
+import { subjectKeyOf } from "@/lib/profiles/assessment-subject";
+import { wordingFor } from "@/lib/profiles/marking";
 import { syncAssessmentStatus } from "./completeness";
+import { getDb } from "@/lib/db";
 import fs from "node:fs";
 import path from "node:path";
 import { applyNameMask } from "@/lib/pdf";
@@ -119,7 +127,8 @@ function persistProposedRubric(
   if (!rubric) {
     return { criterion: null, added: 0, error: "No achievement-level table could be read from the paper." };
   }
-  const rubricCriteria = assessment.criteria.filter((c) => c === "B" || c === "C" || c === "D");
+  // A test's Criterion A is arithmetic on the marks; a project's is judged on descriptors too.
+  const rubricCriteria = assessment.criteria.filter((c) => c !== "A" || !usesLevelThresholds(assessment));
   const named =
     rubric.criterion && (rubricCriteria as string[]).includes(rubric.criterion)
       ? rubric.criterion
@@ -188,7 +197,7 @@ export async function proposeRubricDescriptorsAction(
   }
   // Refuse before spending a minute reading the documents, not after.
   const openCriteria = assessment.criteria.filter(
-    (c) => (c === "B" || c === "C" || c === "D") && listRubricDescriptors(assessmentId, c).length === 0
+    (c) => (c !== "A" || !usesLevelThresholds(assessment)) && listRubricDescriptors(assessmentId, c).length === 0
   );
   if (openCriteria.length === 0) {
     return {
@@ -199,7 +208,7 @@ export async function proposeRubricDescriptorsAction(
   try {
     let rubrics: ProposedRubric[];
     if (sources.length > 0) {
-      rubrics = await extractRubricsFromDocuments(sources);
+      rubrics = await extractRubricsFromDocuments(sources, subjectKeyOf(assessment));
     } else {
       const paperPath = resolveStoredPath(assessment.paper_file);
       if (!paperPath) return { error: "The task paper is on file but its file is missing — upload it again." };
@@ -219,9 +228,9 @@ export async function proposeRubricDescriptorsAction(
             used_vision: false,
             created_at: "",
           },
-        ]);
+        ], subjectKeyOf(assessment));
       } else {
-        const rubric = (await extractMypPaper(paperPath)).rubric;
+        const rubric = (await extractMypPaper(paperPath, undefined, wordingFor(subjectKeyOf(assessment)).noun)).rubric;
         rubrics = rubric ? [rubric] : [];
       }
     }
@@ -289,12 +298,18 @@ export async function uploadMypPaperAndExtract(
     // but nothing pointed at it, so anything downstream that wants the blank
     // paper — the name-mask preview — had no way to find it.
     updateAssessment(assessmentId, { paper_file: savedPath });
-    result = await extractMypPaper(savedPath);
+    result = await extractMypPaper(savedPath, libraryBlockFor(assessment), wordingFor(subjectKeyOf(assessment)).noun);
   } catch (err) {
     return { error: (err as Error).message };
   }
 
   return addProposedQuestions(assessment, result);
+}
+
+/** The teacher's fixed learning targets for this assessment's course, for the paper-reading prompt. */
+function libraryBlockFor(assessment: AssessmentRow): string | undefined {
+  const targets = libraryTargets(assessment.grade, courseOfAssessment(assessment));
+  return targets.length > 0 ? libraryPromptBlock(targets) : undefined;
 }
 
 /**
@@ -322,7 +337,12 @@ function addProposedQuestions(assessment: AssessmentRow, result: PaperExtractRes
       continue;
     }
     const learningTargetId = q.learningTarget
-      ? findOrCreateLearningTarget({ grade: assessment.grade, name: q.learningTarget }).id
+      ? findOrCreateLearningTarget({
+          grade: assessment.grade,
+          name: q.learningTarget,
+          course: targetCourseOfAssessment(assessment),
+          unit: result.unit,
+        }).id
       : null;
     insertQuestion({
       assessment_id: assessmentId,
@@ -454,7 +474,7 @@ export async function uploadTaskDocuments(
   const files = formData
     .getAll("files")
     .filter((f): f is File => f instanceof File && f.size > 0);
-  if (files.length === 0) return { error: "Choose one or more PDF or Word files first." };
+  if (files.length === 0) return { error: "Choose one or more PDF, Word or spreadsheet files first." };
 
   const added: NonNullable<TaskDocumentUploadState["added"]> = [];
   const failed: NonNullable<TaskDocumentUploadState["failed"]> = [];
@@ -462,8 +482,15 @@ export async function uploadTaskDocuments(
 
   for (const file of files) {
     const lower = file.name.toLowerCase();
-    if (!lower.endsWith(".pdf") && !lower.endsWith(".docx")) {
-      failed.push({ name: file.name, message: "Only PDF or Word (.docx) files can be read." });
+    if (![".pdf", ".docx", ".xlsx", ".xlsm", ".csv"].some((ext) => lower.endsWith(ext))) {
+      failed.push({
+        name: file.name,
+        message: lower.endsWith(".xls")
+          ? "Old Excel (.xls) files can't be read: save it as .xlsx first."
+          : lower.endsWith(".numbers")
+            ? "Numbers files can't be read: export it as Excel (.xlsx) first."
+            : "Only PDF, Word (.docx) or spreadsheet (.xlsx, .csv) files can be read.",
+      });
       continue;
     }
     let absolute: string | null = null;
@@ -620,7 +647,7 @@ export async function readQuestionsFromTaskSheet(
   if (!sheet) return { error: "Label one of the documents as the task sheet first." };
   let result: PaperExtractResult;
   try {
-    result = await extractMypPaperFromText(sheet.text);
+    result = await extractMypPaperFromText(sheet.text, libraryBlockFor(assessment), wordingFor(subjectKeyOf(assessment)).noun);
   } catch (err) {
     return { error: (err as Error).message };
   }
@@ -699,6 +726,9 @@ export async function createAssessment(_prev: FormState, formData: FormData): Pr
 
   const cls = getClass(classId);
   if (!cls) return { error: "That class no longer exists — pick another." };
+  if (classGuideState(cls).needed) {
+    return { error: "This class's subject guide has not been uploaded and checked yet. Do that on the class page first." };
+  }
 
   if (cls.programme === "DP") {
     const assessmentType = String(formData.get("assessment_type") ?? "");
@@ -736,6 +766,22 @@ export async function createAssessment(_prev: FormState, formData: FormData): Pr
   const criteriaError = validateCriteria(criteria);
   if (criteriaError) return { error: criteriaError };
 
+  if (String(formData.get("assessment_type") ?? "") === "project") {
+    // A project: files judged on the criteria's descriptors. Typed work carries
+    // no handwritten name to mask — names in the text are taken out as it is read.
+    const assessment = insertAssessment({
+      title,
+      class_id: cls.id,
+      grade: cls.grade,
+      criteria,
+      assessment_type: "project",
+      date: date || null,
+    });
+    updateAssessment(assessment.id, { no_name_mask: true });
+    revalidatePath("/assessments");
+    redirect(`/assessments/${assessment.id}/setup`);
+  }
+
   const assessment = insertAssessment({
     title,
     class_id: cls.id,
@@ -743,6 +789,11 @@ export async function createAssessment(_prev: FormState, formData: FormData): Pr
     criteria,
     date: date || null,
   });
+  // Outside mathematics Criterion A starts on the rubric's descriptors, not on points
+  // and thresholds; setup can still switch it.
+  if (criteria.includes("A") && getSubject(cls.subject) && !getSubject(cls.subject)!.mathematics) {
+    updateAssessment(assessment.id, { a_by_descriptors: true });
+  }
 
   revalidatePath("/assessments");
   redirect(`/assessments/${assessment.id}`);
@@ -829,6 +880,28 @@ export async function saveNameMasks(
  * page-1 mask again. A typed PDF is still checked for class-list names before it is
  * sent (see transcribe.ts).
  */
+/** Whether the teacher's solution is the answer key or one good answer among others. */
+export async function setSolutionRoleAction(assessmentId: number, formData: FormData): Promise<void> {
+  if (!getAssessment(assessmentId)) return;
+  setSolutionRole(assessmentId, formData.get("role") === "exemplar" ? "exemplar" : "key");
+  revalidatePath(`/assessments/${assessmentId}/setup`);
+}
+
+/**
+ * Whether this task's Criterion A is worked out from points and thresholds (the
+ * default) or judged against its descriptors like the other criteria. Bands and
+ * thresholds already entered are kept, so switching back loses nothing.
+ */
+export async function setCriterionASource(assessmentId: number, formData: FormData): Promise<void> {
+  const assessment = getAssessment(assessmentId);
+  if (!assessment || !assessment.criteria.includes("A")) return;
+  updateAssessment(assessmentId, { a_by_descriptors: formData.get("source") === "descriptors" });
+  syncAssessmentStatus(assessmentId);
+  revalidatePath(`/assessments/${assessmentId}/setup`);
+  revalidatePath(`/assessments/${assessmentId}`);
+  revalidatePath(`/assessments/${assessmentId}/submissions`);
+}
+
 export async function setNoNameMask(assessmentId: number, formData: FormData): Promise<void> {
   if (!getAssessment(assessmentId)) return;
   const on = formData.get("no_name_mask") === "on";
@@ -855,6 +928,18 @@ export async function setReportInstructions(assessmentId: number, formData: Form
     report_instructions_mode: isReportInstructionsMode(mode) ? mode : "add",
   });
   revalidatePath(`/assessments/${assessmentId}/setup`);
+}
+
+/**
+ * The unit of work a task belongs to. Empty text clears it, and the unit is then
+ * read from the class plan by the task's date again.
+ */
+export async function setAssessmentUnit(assessmentId: number, formData: FormData): Promise<void> {
+  if (!getAssessment(assessmentId)) return;
+  const text = String(formData.get("unit") ?? "").trim().slice(0, 120);
+  updateAssessment(assessmentId, { unit: text || null });
+  revalidatePath(`/assessments/${assessmentId}`);
+  revalidatePath("/students", "layout");
 }
 
 export type CriteriaState = { error: string | null; saved?: boolean; added?: Criterion[] };
@@ -939,7 +1024,7 @@ export async function addQuestion(assessmentId: number, formData: FormData): Pro
   if (!number || !Number.isFinite(maxPoints) || maxPoints <= 0) return;
 
   const learningTargetId = targetName
-    ? findOrCreateLearningTarget({ grade: assessment.grade, name: targetName }).id
+    ? findOrCreateLearningTarget({ grade: assessment.grade, name: targetName, course: targetCourseOfAssessment(assessment) }).id
     : null;
 
   insertQuestion({
@@ -972,7 +1057,7 @@ export async function updateQuestionAction(
   if (!number || !Number.isFinite(maxPoints) || maxPoints <= 0) return;
 
   const learningTargetId = targetName
-    ? findOrCreateLearningTarget({ grade: assessment.grade, name: targetName }).id
+    ? findOrCreateLearningTarget({ grade: assessment.grade, name: targetName, course: targetCourseOfAssessment(assessment) }).id
     : null;
 
   updateQuestion(questionId, {
@@ -1246,4 +1331,39 @@ export async function deleteAssessmentAction(
   revalidatePath("/");
   if (assessment.class_id !== null) revalidatePath(`/classes/${assessment.class_id}`);
   redirect("/assessments");
+}
+
+export type ConvertProjectState = { error: string | null; done?: string };
+
+/**
+ * Makes an assessment set up before projects existed into a project: a backup
+ * of the database first (data/app.db.before-project-<time>), then the stand-in
+ * questions go and the papers are ready to be read as files.
+ */
+export async function convertToProjectAction(
+  assessmentId: number,
+  _prev: ConvertProjectState
+): Promise<ConvertProjectState> {
+  const assessment = getAssessment(assessmentId);
+  if (!assessment) return { error: "Assessment not found." };
+  if (assessment.programme !== "MYP" || isFmTest(assessment) || isProject(assessment)) {
+    return { error: "Only an MYP assessment marked on the criteria can become a project." };
+  }
+  try {
+    const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+    const dataDir = path.join(/* turbopackIgnore: true */ process.cwd(), "data");
+    await getDb().backup(path.join(dataDir, `app.db.before-project-${stamp}`));
+    const { questionsRemoved, papersReset } = convertAssessmentToProject(assessmentId);
+    syncAssessmentStatus(assessmentId);
+    revalidatePath(`/assessments/${assessmentId}/setup`);
+    revalidatePath(`/assessments/${assessmentId}`);
+    revalidatePath(`/assessments/${assessmentId}/submissions`);
+    revalidatePath("/assessments");
+    return {
+      error: null,
+      done: `Now a project. ${questionsRemoved} stand-in question${questionsRemoved === 1 ? "" : "s"} removed; ${papersReset} paper${papersReset === 1 ? "" : "s"} ready to be read as files. A backup of the database was saved first.`,
+    };
+  } catch (err) {
+    return { error: (err as Error).message };
+  }
 }

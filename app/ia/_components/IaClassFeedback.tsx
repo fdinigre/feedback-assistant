@@ -26,16 +26,29 @@ function upToDate(r: ClassFeedbackRow): boolean {
 const POLL_MS = 3000;
 
 /**
- * Class-wide runs: draft feedback (math check, then feedback) or the math check
- * alone, for every student who needs it, two at a time. The run happens in the
+ * Class-wide runs: everything, or one step only (the criteria, the math check, or the
+ * student's written feedback), for every student who needs it or for the students
+ * ticked in the table, two at a time. The run happens in the
  * app's server, so this page can be left or reloaded: it picks the run up again
  * and shows its progress. Stop lets the ones already running finish and starts no
  * more. Only one class run at a time.
  */
-export function IaClassFeedback({ rows, classId }: { rows: ClassFeedbackRow[]; classId: number }) {
+export function IaClassFeedback({
+  rows,
+  classId,
+  mathematics = true,
+}: {
+  rows: ClassFeedbackRow[];
+  classId: number;
+  /** False for another subject's IA: there is no math check to run or show. */
+  mathematics?: boolean;
+}) {
   const router = useRouter();
   const withDraft = rows.filter((r) => r.draftAt && r.explorationId != null);
   const [skipDone, setSkipDone] = useState(true);
+  // Students ticked in the table: when any are ticked, every button runs for exactly
+  // those students (up to date or not) instead of for everyone who needs it.
+  const [selected, setSelected] = useState<Set<number>>(new Set());
   const [run, setRun] = useState<ClassRun | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -76,6 +89,20 @@ export function IaClassFeedback({ rows, classId }: { rows: ClassFeedbackRow[]; c
 
   const queue = withDraft.filter((r) => !(skipDone && upToDate(r)));
   const mathQueue = withDraft.filter((r) => !r.mathDone);
+  const picked = withDraft.filter((r) => selected.has(r.studentId));
+  const usingPicked = picked.length > 0;
+  const allList = usingPicked ? picked : queue;
+  const mathList = usingPicked ? picked : mathQueue;
+  // The written feedback is made from the criteria, so only students who have them.
+  const studentList = (usingPicked ? picked : queue).filter((r) => r.feedbackAt);
+  const forN = (n: number) => `${n} ${usingPicked ? "selected " : ""}student${n === 1 ? "" : "s"}`;
+  const toggle = (studentId: number) =>
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (next.has(studentId)) next.delete(studentId);
+      else next.add(studentId);
+      return next;
+    });
   const stateOf = (studentId: number) => mine?.items.find((i) => i.studentId === studentId);
   const failed = mine && mine.finishedAt ? withDraft.filter((r) => stateOf(r.studentId)?.state === "error") : [];
   const counted = mine ? mine.items.filter((i) => i.state === "done" || i.state === "error").length : 0;
@@ -116,9 +143,10 @@ export function IaClassFeedback({ rows, classId }: { rows: ClassFeedbackRow[]; c
     <section>
       <h2 className="text-lg font-medium">Draft feedback for the class</h2>
       <p className="mt-1 text-sm text-slate-600">
-        Runs the math check and draft feedback for every student with a draft, two at a time. A math
-        check already done on the same draft is reused, so you can run the math checks first and the
-        feedback later. It runs in the app itself: you can leave this page and come back, as long as
+        {mathematics
+          ? "Runs the math check and draft feedback for every student with a draft, two at a time. A math check already done on the same draft is reused, so you can run the math checks first and the feedback later."
+          : "Runs the draft feedback for every student with a draft, two at a time."}{" "}
+        It runs in the app itself: you can leave this page and come back, as long as
         the app stays open. Nothing is sent to students: review each one on their page, then
         download the PDFs.
       </p>
@@ -136,24 +164,55 @@ export function IaClassFeedback({ rows, classId }: { rows: ClassFeedbackRow[]; c
             <div className="flex flex-wrap items-center gap-3 text-sm">
               <button
                 type="button"
-                onClick={() => start("feedback", queue)}
-                disabled={busy || !!running || queue.length === 0}
-                className="rounded-md bg-slate-900 px-3 py-1.5 font-medium text-white hover:bg-slate-700 disabled:opacity-50"
+                onClick={() => start("all", allList)}
+                disabled={busy || !!running || allList.length === 0}
+                title={
+                  mathematics
+                    ? "Math check (reused when done), the criteria, and the student's written feedback — and the comparison for students whose marking you wrote"
+                    : "The criteria and the student's written feedback"
+                }
+                className="rounded-md bg-indigo-600 px-3 py-1.5 font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
               >
-                {running && mine?.job === "feedback"
-                  ? `Generating… ${counted} of ${mine.items.length}`
-                  : `Generate draft feedback for ${queue.length} student${queue.length === 1 ? "" : "s"}`}
+                {running && mine?.job === "all"
+                  ? `Running everything… ${counted} of ${mine.items.length}`
+                  : `Run everything for ${forN(allList.length)}`}
               </button>
               <button
                 type="button"
-                onClick={() => start("math", mathQueue)}
-                disabled={busy || !!running || mathQueue.length === 0}
-                title="Only the math check, for students whose latest draft has none or whose check failed"
+                onClick={() => start("feedback", allList)}
+                disabled={busy || !!running || allList.length === 0}
+                title={mathematics ? "Only the criteria (levels, checklist, highlights) and the cover note; the math check is reused when done" : "Only the criteria and the cover note"}
+                className="rounded-md border border-slate-300 bg-white px-3 py-1.5 font-medium hover:bg-slate-100 disabled:opacity-50"
+              >
+                {running && mine?.job === "feedback"
+                  ? `Judging the criteria… ${counted} of ${mine.items.length}`
+                  : `Run criteria only for ${forN(allList.length)}`}
+              </button>
+              {mathematics && (
+              <button
+                type="button"
+                onClick={() => start("math", mathList)}
+                disabled={busy || !!running || mathList.length === 0}
+                title={usingPicked ? "Only the math check, redone for the selected students" : "Only the math check, for students whose latest draft has none or whose check failed"}
                 className="rounded-md border border-slate-300 bg-white px-3 py-1.5 font-medium hover:bg-slate-100 disabled:opacity-50"
               >
                 {running && mine?.job === "math"
                   ? `Checking the math… ${counted} of ${mine.items.length}`
-                  : `Run math check for ${mathQueue.length} student${mathQueue.length === 1 ? "" : "s"} missing one`}
+                  : usingPicked
+                    ? `Run math check only for ${forN(mathList.length)}`
+                    : `Run math check for ${mathQueue.length} student${mathQueue.length === 1 ? "" : "s"} missing one`}
+              </button>
+              )}
+              <button
+                type="button"
+                onClick={() => start("student", studentList)}
+                disabled={busy || !!running || studentList.length === 0}
+                title="Only the student's written feedback, from the criteria as they stand (your levels, checklist and comments). Students with no criteria yet are left out."
+                className="rounded-md border border-slate-300 bg-white px-3 py-1.5 font-medium hover:bg-slate-100 disabled:opacity-50"
+              >
+                {running && mine?.job === "student"
+                  ? `Writing student feedback… ${counted} of ${mine.items.length}`
+                  : `Write student feedback only for ${forN(studentList.length)}`}
               </button>
               {running && mine && (
                 <button
@@ -174,14 +233,31 @@ export function IaClassFeedback({ rows, classId }: { rows: ClassFeedbackRow[]; c
                   Retry the {failed.length} that failed
                 </button>
               )}
-              <label className="flex items-center gap-2 text-slate-600">
-                <input type="checkbox" checked={skipDone} disabled={!!running} onChange={(e) => setSkipDone(e.target.checked)} />
-                Skip students whose feedback is up to date (newer than the draft, with the current math check)
+              <label className={`flex items-center gap-2 ${usingPicked ? "text-slate-400" : "text-slate-600"}`}>
+                <input type="checkbox" checked={skipDone} disabled={!!running || usingPicked} onChange={(e) => setSkipDone(e.target.checked)} />
+                Skip students whose feedback is up to date (newer than the draft{mathematics ? ", with the current math check" : ""})
               </label>
             </div>
             {message && <p className="text-sm text-blue-700">{message}</p>}
             <p className="text-xs text-slate-500">
               Regenerating keeps your comments and checklist changes; the AI&rsquo;s parts are replaced.
+            </p>
+            <p className="text-xs text-slate-500">
+              {usingPicked ? (
+                <>
+                  {picked.length} selected: the buttons run for exactly these students, up to date or not.{" "}
+                  <button type="button" className="underline" onClick={() => setSelected(new Set())}>
+                    Clear selection
+                  </button>
+                </>
+              ) : (
+                <>
+                  Tick students below to run a step for just those.{" "}
+                  <button type="button" className="underline" onClick={() => setSelected(new Set(withDraft.map((r) => r.studentId)))}>
+                    Select all
+                  </button>
+                </>
+              )}
             </p>
             <table className="w-full text-left text-sm">
               <tbody>
@@ -189,6 +265,15 @@ export function IaClassFeedback({ rows, classId }: { rows: ClassFeedbackRow[]; c
                   const st = stateOf(r.studentId);
                   return (
                     <tr key={r.studentId} className="border-t border-slate-200 align-top">
+                      <td className="w-6 py-1.5 pr-2">
+                        <input
+                          type="checkbox"
+                          aria-label={`Select ${r.name}`}
+                          checked={selected.has(r.studentId)}
+                          disabled={!!running}
+                          onChange={() => toggle(r.studentId)}
+                        />
+                      </td>
                       <td className="py-1.5 pr-3">
                         <Link href={`/ia/${r.studentId}`} className="underline">
                           {r.name}
@@ -204,11 +289,15 @@ export function IaClassFeedback({ rows, classId }: { rows: ClassFeedbackRow[]; c
                               : r.mathState === "math-newer"
                                 ? <span className="rounded bg-amber-100 px-1.5 py-0.5 text-xs font-medium text-amber-800">Math check newer — regenerate</span>
                                 : <span className="rounded bg-amber-100 px-1.5 py-0.5 text-xs font-medium text-amber-800">Feedback without math check</span>}
-                        {" · "}
-                        {r.mathDone ? "math checked" : <span className="text-amber-700">no math check</span>}
+                        {mathematics && (
+                          <>
+                            {" · "}
+                            {r.mathDone ? "math checked" : <span className="text-amber-700">no math check</span>}
+                          </>
+                        )}
                       </td>
                       <td className="py-1.5">
-                        {!st && (skipDone && upToDate(r) ? <span className="text-slate-400">Will skip</span> : null)}
+                        {!st && (!usingPicked && skipDone && upToDate(r) ? <span className="text-slate-400">Will skip</span> : null)}
                         {st?.state === "waiting" && <span className="text-slate-500">Waiting</span>}
                         {st?.state === "running" && <span className="text-blue-700">Working…</span>}
                         {st?.state === "done" && (

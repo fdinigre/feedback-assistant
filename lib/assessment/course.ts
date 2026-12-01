@@ -10,6 +10,14 @@ export function isFmTest(assessment: Pick<AssessmentRow, "assessment_type">): bo
 }
 
 /**
+ * A project: work handed in as files and judged on the criteria's descriptors,
+ * with no questions, no points and no answer key. Read in lib/project/.
+ */
+export function isProject(assessment: Pick<AssessmentRow, "assessment_type">): boolean {
+  return assessment.assessment_type === "project";
+}
+
+/**
  * The questions a given student sits: every question, minus those marked for
  * the other variant. A modified student skips "standard only" questions; the
  * rest skip "modified only" ones.

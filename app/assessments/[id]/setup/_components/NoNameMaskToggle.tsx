@@ -1,5 +1,6 @@
 "use client";
 
+import { SubmitButton } from "@/app/_components/SubmitButton";
 import { setNoNameMask } from "@/lib/assessment/actions";
 
 /**
@@ -20,12 +21,9 @@ export function NoNameMaskToggle({ assessmentId, on }: { assessmentId: number; o
           when you know no page shows a name.
         </p>
         <form action={action} className="mt-2">
-          <button
-            type="submit"
-            className="rounded-md border border-amber-300 bg-white px-3 py-1.5 text-xs font-medium hover:bg-amber-100"
-          >
+          <SubmitButton pendingLabel="Working…" className="rounded-md border border-amber-300 bg-white px-3 py-1.5 text-xs font-medium hover:bg-amber-100">
             Use a name mask after all
-          </button>
+          </SubmitButton>
         </form>
       </div>
     );
@@ -34,8 +32,8 @@ export function NoNameMaskToggle({ assessmentId, on }: { assessmentId: number; o
   return (
     <form action={action} className="mt-3">
       <input type="hidden" name="no_name_mask" value="on" />
-      <button
-        type="submit"
+      <SubmitButton
+        pendingLabel="Working…"
         onClick={(e) => {
           const ok = window.confirm(
             "Send these papers without a name mask?\n\n" +
@@ -47,7 +45,7 @@ export function NoNameMaskToggle({ assessmentId, on }: { assessmentId: number; o
         className="text-xs text-slate-600 underline underline-offset-2 hover:text-slate-900"
       >
         These papers carry no student names — no mask needed
-      </button>
+      </SubmitButton>
     </form>
   );
 }

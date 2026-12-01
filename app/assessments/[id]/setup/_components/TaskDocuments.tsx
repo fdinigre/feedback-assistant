@@ -69,7 +69,7 @@ function TaskDocumentUpload({
         {hasDocuments ? "Add more documents" : "Upload the task documents"}
       </h3>
       <p className="mt-1 text-sm text-slate-600">
-        Choose several at once (PDF or Word): the task sheet, the template the students started
+        Choose several at once (PDF, Word or spreadsheet): the task sheet, the template the students started
         from, the rubric or feedback checklist, an exemplar, a worked solution, any guidance. Each
         is read and labelled from its file name — change a label below if it guessed wrong.
       </p>
@@ -79,7 +79,7 @@ function TaskDocumentUpload({
           type="file"
           name="files"
           multiple
-          accept=".pdf,.docx"
+          accept=".pdf,.docx,.xlsx,.xlsm,.csv"
           required
           onChange={(e) => {
             const files = [...(e.target.files ?? [])];
@@ -104,7 +104,7 @@ function TaskDocumentUpload({
         </button>
       </form>
       <p className="mt-2 text-xs text-slate-500">
-        Typed PDFs and Word files are read here on your Mac. A scanned PDF is read by the AI from
+        Typed PDFs, Word files and spreadsheets (with their formulas) are read here on your Mac. A scanned PDF is read by the AI from
         its page images, so if it is a student&apos;s work, blank out the name first. Any name from
         your rosters is taken out of the text before the grader ever sees it. A key worked by hand
         on a typed sheet keeps only its typed words this way — use &ldquo;Read the key with

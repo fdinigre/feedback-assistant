@@ -10,9 +10,13 @@ import {
   insertStudent,
   listStudents,
   replaceClassPlan,
+  setClassPracticePrompt,
+  setClassDpRules,
   upsertExternalData,
+  upsertStudentClient,
 } from "@/lib/db/queries";
-import type { ExternalDataSource, StudentRow } from "@/lib/types";
+import type { ExternalDataSource, StudentClientRow, StudentRow } from "@/lib/types";
+import { findStudentClient, readPersonaLibrary, type FindClientResult } from "@/lib/clients/clients";
 import { parseNameList } from "@/lib/roster/names";
 import { parseDelimitedTableAuto, stripBlankDataRows, type CsvTable } from "@/lib/roster/csv";
 import { parseXlsxTable } from "@/lib/roster/xlsx";
@@ -366,4 +370,99 @@ export async function deleteYearPlanAction(classId: number): Promise<{ error: st
   deleteClassPlan(classId);
   revalidateRoster(classId);
   return { error: null };
+}
+
+// ---------------------------------------------------------------------------
+// Clients — the persona each student advises all year
+// ---------------------------------------------------------------------------
+
+export type ClientFields = {
+  persona: string | null;
+  career: string | null;
+  city: string | null;
+  complication: string | null;
+  notes: string | null;
+};
+
+function cleanField(v: string | null | undefined): string | null {
+  const t = (v ?? "").trim();
+  return t ? t.slice(0, 300) : null;
+}
+
+/** Her own edit, or her confirmation of a found one: either way it is hers now. */
+export async function saveStudentClientAction(
+  studentId: number,
+  fields: ClientFields
+): Promise<{ error: string | null; client?: StudentClientRow }> {
+  const student = getStudent(studentId);
+  if (!student) return { error: "Student not found." };
+  const client = upsertStudentClient({
+    student_id: studentId,
+    persona: cleanField(fields.persona),
+    career: cleanField(fields.career),
+    city: cleanField(fields.city),
+    complication: cleanField(fields.complication),
+    notes: cleanField(fields.notes),
+    source: "teacher",
+    evidence: null,
+  });
+  revalidatePath(`/classes/${student.class_id}`);
+  return { error: null, client };
+}
+
+export async function readPersonaLibraryAction(
+  classId: number,
+  taskDocumentId: number
+): Promise<{ error: string | null; count?: number }> {
+  try {
+    const personas = await readPersonaLibrary(classId, taskDocumentId);
+    revalidatePath(`/classes/${classId}`);
+    return { error: null, count: personas.length };
+  } catch (err) {
+    return { error: (err as Error).message };
+  }
+}
+
+/** One student at a time, so the page can show progress across the class. */
+export async function findStudentClientAction(
+  studentId: number
+): Promise<{ error: string | null; status?: FindClientResult["status"]; reason?: string }> {
+  try {
+    const result = await findStudentClient(studentId);
+    return { error: null, status: result.status, reason: result.status === "found" ? undefined : result.reason };
+  } catch (err) {
+    return { error: (err as Error).message };
+  }
+}
+
+export type PracticePromptState = { error: string | null; saves: number };
+
+/** Turns the "Ask AI for practice" prompt on or off for this class's reports. Written reports keep theirs. */
+export async function setPracticePromptAction(
+  classId: number,
+  prev: PracticePromptState,
+  formData: FormData
+): Promise<PracticePromptState> {
+  if (!getClass(classId)) return { error: "Class not found.", saves: prev.saves };
+  setClassPracticePrompt(classId, formData.get("practice_prompt") === "on");
+  revalidatePath(`/classes/${classId}`);
+  return { error: null, saves: prev.saves + 1 };
+}
+
+export type DpRulesState = { error: string | null; saves: number; reset: boolean };
+
+/**
+ * Saves a Diploma class's marking rules. Text identical to the subject's starting
+ * text is stored as "not edited", so a later improvement to that text still reaches it.
+ */
+export async function saveDpRulesAction(classId: number, prev: DpRulesState, formData: FormData): Promise<DpRulesState> {
+  const cls = getClass(classId);
+  if (!cls) return { error: "Class not found.", saves: prev.saves, reset: false };
+  const reset = formData.get("intent") === "reset";
+  const text = String(formData.get("rules") ?? "").replace(/\r\n/g, "\n").trim().slice(0, 20000);
+  const { defaultDpRules } = await import("@/lib/profiles/dp-rules");
+  const own = reset || !text || text === defaultDpRules(cls.subject).trim() ? null : text;
+  setClassDpRules(classId, own);
+  revalidatePath(`/classes/${classId}`);
+  return { error: null, saves: prev.saves + 1, reset };
 }

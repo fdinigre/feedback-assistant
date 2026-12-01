@@ -44,6 +44,8 @@ export type PaperExtractResult = {
   questions: ProposedQuestion[];
   /** Any student-facing learning targets printed on the cover, verbatim. */
   coverTargets: string[];
+  /** The unit the paper prints ("Unit 2 Statistics"), for any new targets it brings. */
+  unit: string | null;
   /** The achievement-level table, where the task prints one. */
   rubric: ProposedRubric | null;
 };
@@ -143,8 +145,8 @@ is TWO entries, not one. For each entry give:
 - "text": the official wording, verbatim and without the leading numeral.
 - "studentText": the matching student-facing sentence if the table has that second column, else null.`;
 
-function buildPrompt(paperText: string): string {
-  return `You are reading a blank MYP (Middle Years Programme) mathematics test paper — the question
+function buildPrompt(paperText: string, library?: string, subjectNoun = "mathematics"): string {
+  return `You are reading a blank MYP (Middle Years Programme) ${subjectNoun} test paper — the question
 paper only, with NO student work and NO markscheme. Your job is to propose a structured question
 list that the teacher will review and edit before grading.
 
@@ -165,13 +167,38 @@ appears. For each, provide:
   cognitive demand, and ONLY one of exactly these strings: "1-2" (recall / simple procedure),
   "3-4" (routine application), "5-6" (multi-step / less familiar), "7-8" (unfamiliar / justify /
   prove / generalise). If you genuinely cannot tell, use null — the teacher will set it.
-- "learningTarget": a concise, student-facing learning target describing what the question
-  assesses (e.g. "Solve right-angled triangles using trigonometric ratios"). If the paper prints
-  explicit learning targets/objectives, prefer that wording. If you cannot tell, use null.
+- "learningTarget": ${
+    library
+      ? `the CODE of the one target from the teacher's fixed list below that this question
+  assesses (e.g. "9.EM.3"). Use a code whenever a target fits, even when the paper words it
+  differently. On a Criterion B investigation task, use the Criterion B strand targets for every
+  part. Only if no target on the list fits, answer "new:<n>", pointing at an entry of "newTargets"
+  (below). If you cannot tell, use null.
+
+  THE TEACHER'S FIXED LIST OF LEARNING TARGETS (code then wording):
+${library}`
+      : `a concise, student-facing learning target describing what the question
+  assesses, as an "I can ..." statement (e.g. "I can solve right-angled triangles using
+  trigonometric ratios."). If the paper prints explicit learning targets, prefer that wording.
+  If you cannot tell, use null.`
+  }
 
 Also return "coverTargets": an array of any student-facing learning targets/objectives printed on
 the paper's cover (verbatim), or an empty array if none.
+${
+  library
+    ? `
+Also return "newTargets": the skills this paper tests that NO target on the fixed list covers, each
+ONCE. Decide these before labelling the questions, and give every question that tests the same new
+skill the same "new:<n>" — never two wordings for one skill. Wording: when the cover prints a
+learning target for that skill, copy it verbatim; otherwise write a short "I can ..." statement in
+the style of the list. Empty array when every question fits the list.
 
+Also return "unit": the unit the paper says it belongs to, as printed (e.g. "Unit 2 Statistics"),
+or null if it does not say.
+`
+    : ""
+}
 Also return "rubric": the achievement-level table, if the paper prints one (a table of levels
 1-2 / 3-4 / 5-6 / 7-8 against what the student has to do). ${RUBRIC_SPLIT_RULES}
 Also give "criterion": the criterion letter the table is for ("B", "C", "D") if the paper says so,
@@ -183,7 +210,9 @@ fences:
   "questions": [
     { "number": "<string>", "maxPoints": <number|null>, "levelBand": "<1-2|3-4|5-6|7-8|null>", "learningTarget": "<string|null>" }
   ],
-  "coverTargets": ["<string>", ...],
+  "coverTargets": ["<string>", ...],${library ? `
+  "newTargets": ["I can ...", ...],
+  "unit": "<string|null>",` : ""}
   "rubric": { "criterion": "<B|C|D|null>",
               "descriptors": [ { "band": "<1-2|3-4|5-6|7-8>", "strand": "<string|null>", "text": "<string>", "studentText": "<string|null>" } ] }
 }`;
@@ -248,23 +277,47 @@ export async function readPaperText(paperPath: string): Promise<{ text: string; 
  * Pure read — persists nothing; the caller creates draft questions the teacher then edits.
  * The paper has no student names, so getForbiddenNames() here is only a privacy backstop.
  */
-export async function extractMypPaper(paperPath: string): Promise<PaperExtractResult> {
-  return extractMypPaperFromText((await readPaperText(paperPath)).text);
+export async function extractMypPaper(
+  paperPath: string,
+  library?: string,
+  /** The class's subject as the prompt names it; unset = "mathematics", as always. */
+  subjectNoun?: string
+): Promise<PaperExtractResult> {
+  return extractMypPaperFromText((await readPaperText(paperPath)).text, library, subjectNoun);
 }
 
 /** The same proposal from paper text already read — a task sheet among the task documents. */
-export async function extractMypPaperFromText(text: string): Promise<PaperExtractResult> {
+/** `library`: the teacher's fixed learning targets as a prompt block, so questions get a code. */
+export async function extractMypPaperFromText(
+  text: string,
+  library?: string,
+  subjectNoun?: string
+): Promise<PaperExtractResult> {
   const paperText = text.slice(0, MAX_PAPER_CHARS);
 
   const parsed = await runClaudeJson<{
     questions?: unknown;
     coverTargets?: unknown;
+    newTargets?: unknown;
+    unit?: unknown;
     rubric?: unknown;
   }>({
     purpose: "myp-paper-extract",
-    prompt: buildPrompt(paperText),
+    prompt: buildPrompt(paperText, library, subjectNoun),
     forbiddenNames: getForbiddenNames(),
   });
+
+  // One wording per new skill: questions point at "new:<n>", resolved here to that entry.
+  const newTargets = Array.isArray(parsed.newTargets)
+    ? parsed.newTargets.map((t) => String(t).replace(/\s+/g, " ").trim())
+    : [];
+  const resolveTarget = (value: unknown): string | null => {
+    const raw = value == null ? "" : String(value).trim();
+    if (!raw) return null;
+    const ref = /^new\s*:\s*(\d+)$/i.exec(raw);
+    if (ref) return newTargets[Number(ref[1]) - 1] || null;
+    return raw;
+  };
 
   const questions: ProposedQuestion[] = Array.isArray(parsed.questions)
     ? (parsed.questions as Record<string, unknown>[])
@@ -272,7 +325,7 @@ export async function extractMypPaperFromText(text: string): Promise<PaperExtrac
           number: String(q.number ?? "").trim(),
           maxPoints: coercePoints(q.maxPoints),
           levelBand: coerceBand(q.levelBand),
-          learningTarget: q.learningTarget ? String(q.learningTarget).trim() || null : null,
+          learningTarget: resolveTarget(q.learningTarget),
         }))
         .filter((q) => q.number)
     : [];
@@ -281,7 +334,9 @@ export async function extractMypPaperFromText(text: string): Promise<PaperExtrac
     ? parsed.coverTargets.map((t) => String(t).trim()).filter(Boolean)
     : [];
 
-  return { questions, coverTargets, rubric: coerceRubric(parsed.rubric) };
+  const unit = typeof parsed.unit === "string" && parsed.unit.trim() ? parsed.unit.trim().slice(0, 120) : null;
+
+  return { questions, coverTargets, unit, rubric: coerceRubric(parsed.rubric) };
 }
 
 /** Keeps only entries with a band this app knows and a non-empty statement. */
@@ -311,7 +366,7 @@ export function coerceRubric(value: unknown): ProposedRubric | null {
 
   const criterion = String(raw.criterion ?? "").trim().toUpperCase();
   return {
-    criterion: criterion === "B" || criterion === "C" || criterion === "D" ? criterion : null,
+    criterion: criterion === "A" || criterion === "B" || criterion === "C" || criterion === "D" ? criterion : null,
     descriptors,
   };
 }

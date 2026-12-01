@@ -15,7 +15,13 @@ function sqliteToIso(t: string): string {
   return /T/.test(t) ? t : `${t.replace(" ", "T")}Z`;
 }
 
-export function feedbackMathState(fb: IaDraftFeedback | null | undefined, rowCreatedAt?: string): MathState {
+export function feedbackMathState(
+  fb: IaDraftFeedback | null | undefined,
+  rowCreatedAt?: string,
+  /** False for another subject's IA, which has no math check to be in step with. */
+  mathematics = true
+): MathState {
+  if (!mathematics) return "ok";
   if (!fb || (fb.criteria?.length ?? 0) === 0) return "ok";
   const checkedAt = fb.mathCheck?.checkedAt ?? null;
   if (fb.generatedAt !== undefined) {

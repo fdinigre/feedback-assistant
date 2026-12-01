@@ -1,5 +1,8 @@
 import { NextResponse } from "next/server";
-import { gradeSubmission, UnresolvedFlagsError } from "@/lib/pipeline/grade";
+import { AlreadyRunningError } from "@/lib/runs/registry";
+import { runStageForPaper } from "@/lib/runs/stage-jobs";
+import { UnresolvedFlagsError } from "@/lib/pipeline/grade";
+import { setupBlockFor } from "@/lib/pipeline/setup-gate";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -18,10 +21,19 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "provide submissionId (number)" }, { status: 400 });
   }
 
+  // Nothing is sent to the AI for an assessment whose setup is not finished.
+  const block = setupBlockFor(submissionId);
+  if (block) return NextResponse.json(block, { status: 409 });
+
   try {
-    const result = await gradeSubmission(submissionId);
+    // A project has no questions to mark: its criteria are judged on the work as read.
+    // The same step a class run uses, recorded while it runs so it cannot start twice.
+    const result = await runStageForPaper("grade", submissionId);
     return NextResponse.json(result);
   } catch (err) {
+    if (err instanceof AlreadyRunningError) {
+      return NextResponse.json({ error: err.message, alreadyRunning: true }, { status: 423 });
+    }
     if (err instanceof UnresolvedFlagsError) {
       // Precondition failed: illegible flags still need the teacher.
       return NextResponse.json(

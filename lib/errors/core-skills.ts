@@ -30,7 +30,8 @@ export const CORE_SKILLS: CoreSkill[] = [
     name: "Integers and signs",
     definition:
       "Adding, subtracting, multiplying or dividing with negative numbers: subtracting a negative, the sign of a product, a negative that disappears or flips between lines.",
-    notThis: "Not a sign error inside expanding a bracket, which is algebraic manipulation.",
+    notThis:
+      "Not a sign error inside expanding a bracket (algebraic manipulation), and not deciding from a situation whether to add or subtract (applying maths in context).",
   },
   {
     id: "fractions",
@@ -110,6 +111,14 @@ export const CORE_SKILLS: CoreSkill[] = [
     notThis: "Not a fraction calculation that is not about a share or a rate.",
   },
   {
+    id: "applied-context",
+    name: "Applying maths in context",
+    definition:
+      "Reading an applied problem: deciding from the situation whether a quantity is added or subtracted, picking the quantity a step needs (a rate rather than a speed), including every given amount in a model (starting balance, monthly fee), and saying what a gradient, intercept or variable means in the units of the problem.",
+    notThis:
+      "Not the arithmetic once the right quantities are chosen, and not knowing the unit's topic itself (probability rules, sequence formulas).",
+  },
+  {
     id: "notation",
     name: "Mathematical notation",
     definition:
@@ -130,6 +139,7 @@ export const CORE_SKILLS: CoreSkill[] = [
  * unit is assumed to stand on. The student page leads with these.
  */
 export const PRIOR_KNOWLEDGE_SKILL_IDS = new Set([
+  "applied-context",
   "integers-signs",
   "fractions",
   "order-of-operations",

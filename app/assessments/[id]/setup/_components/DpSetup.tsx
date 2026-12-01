@@ -1,5 +1,8 @@
 import { getQuestionDataFootprint, listLearningTargets, listQuestions, listSubmissions } from "@/lib/db/queries";
+import { NewTargetsReview } from "./NewTargetsReview";
 import { computeCompleteness } from "@/lib/assessment/completeness";
+import { buildSetupChecklist } from "@/lib/assessment/setup-checklist";
+import { SetupChecklistList } from "./SetupChecklistList";
 import { isParseApproved } from "@/lib/assessment/dp-paths";
 import type { AssessmentRow } from "@/lib/types";
 import { NameMaskEditor } from "./NameMaskEditor";
@@ -12,6 +15,7 @@ import { DpBoundariesForm } from "./DpBoundariesForm";
 import { uploadDpMarkscheme, uploadDpPaper } from "../actions";
 import { getDefaultDpBoundaries } from "@/lib/assessment/dp-boundaries";
 import { paperPreviewPageCount } from "@/lib/assessment/paper-preview";
+import { UploadedFileView } from "./UploadedFileView";
 
 /**
  * DP branch of the assessment setup screen. Entirely separate render path from the MYP setup
@@ -20,6 +24,7 @@ import { paperPreviewPageCount } from "@/lib/assessment/paper-preview";
  */
 export function DpSetup({ assessment }: { assessment: AssessmentRow }) {
   const questions = listQuestions(assessment.id);
+  // The whole grade's list, shared by every class (9E and 9STD sit many of the same papers).
   const learningTargets = listLearningTargets(assessment.grade);
   const completeness = computeCompleteness(assessment.id);
   const parseApproved = isParseApproved(assessment.id);
@@ -28,25 +33,13 @@ export function DpSetup({ assessment }: { assessment: AssessmentRow }) {
 
   return (
     <div className="max-w-3xl pb-16">
-      <div className="mt-4 rounded-md border border-slate-200 p-4">
-        {completeness.ready ? (
-          <p className="text-sm font-medium text-emerald-700">
-            Setup complete — status is &ldquo;ready&rdquo;.
-          </p>
-        ) : (
-          <div>
-            <p className="text-sm font-medium text-amber-700">Still missing:</p>
-            <ul className="mt-1 list-inside list-disc text-sm text-amber-700">
-              {completeness.missing.map((m) => (
-                <li key={m}>{m}</li>
-              ))}
-            </ul>
-          </div>
-        )}
-      </div>
+      <SetupChecklistList
+        checklist={buildSetupChecklist(["files", "parse", "boundaries", "mask"], completeness.missing)}
+        ready={completeness.ready}
+      />
 
       {/* Paper + markscheme uploads */}
-      <section className="mt-8">
+      <section id="setup-files" className="mt-8 scroll-mt-4">
         <h2 className="text-lg font-semibold text-slate-900">Paper &amp; markscheme</h2>
         <p className="mt-1 text-sm text-slate-600">
           Upload the exam paper and the official markscheme as separate files (PDF or .docx).
@@ -67,10 +60,12 @@ export function DpSetup({ assessment }: { assessment: AssessmentRow }) {
             action={uploadDpMarkscheme.bind(null, assessment.id)}
           />
         </div>
+        <UploadedFileView assessmentId={assessment.id} which="paper" storedPath={assessment.paper_file} />
+        <UploadedFileView assessmentId={assessment.id} which="markscheme" storedPath={assessment.markscheme_file} />
       </section>
 
       {/* Markscheme parse + editor */}
-      <section className="mt-10">
+      <section id="setup-parse" className="mt-10 scroll-mt-4">
         <div className="flex items-baseline justify-between">
           <h2 className="text-lg font-semibold text-slate-900">Markscheme parse</h2>
           <span className="text-sm text-slate-600">Total: {totalMarks} marks</span>
@@ -103,8 +98,10 @@ export function DpSetup({ assessment }: { assessment: AssessmentRow }) {
         />
       </section>
 
+      <NewTargetsReview assessment={assessment} />
+
       {/* Grade boundaries */}
-      <section className="mt-10">
+      <section id="setup-boundaries" className="mt-10 scroll-mt-4">
         <h2 className="text-lg font-semibold text-slate-900">Grade boundaries</h2>
         <p className="mt-1 text-sm text-slate-600">
           Percentage floor for each grade 1–7. A percentage exactly on a floor belongs to that
@@ -118,13 +115,23 @@ export function DpSetup({ assessment }: { assessment: AssessmentRow }) {
       </section>
 
       {/* Name mask */}
-      <section className="mt-10">
+      <section id="setup-mask" className="mt-10 scroll-mt-4">
         <h2 className="text-lg font-semibold text-slate-900">Name mask</h2>
         <p className="mt-1 text-sm text-slate-600">
           Defines the region blacked out before a scan is sent to the AI — same as MYP scans. Page 1
           is required; add a second page if the name is repeated there.
         </p>
         <NoNameMaskToggle assessmentId={assessment.id} on={assessment.no_name_mask} />
+        {/* A Word paper cannot be drawn as a page here; say what to do instead of only "upload the paper". */}
+        {!assessment.no_name_mask &&
+          /\.docx$/i.test(assessment.paper_file ?? "") &&
+          paperPreviewPageCount(assessment.id, assessment.paper_file) === 0 && (
+            <p className="mt-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
+              Your paper is a Word file, and a Word file&rsquo;s pages can&rsquo;t be drawn here. To place the mask on
+              the paper, upload it as a PDF instead (in Word: File, Save As, PDF); everything else reads the PDF just as
+              well. Or place it on the first student scan, once the scans are uploaded.
+            </p>
+          )}
         {!assessment.no_name_mask &&
           (() => {
             const preview = listSubmissions(assessment.id).find((s) => (s.page_count ?? 0) >= 1) ?? null;

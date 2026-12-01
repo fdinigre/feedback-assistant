@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { getClass, getStudent } from "@/lib/db/queries";
+import { getClass, getStudentShown } from "@/lib/db/queries";
 import { getStudentDossier } from "@/lib/render/dossier";
 import { injectNameSections } from "@/lib/render/names";
 import { Breadcrumb } from "@/app/_components/Breadcrumb";
@@ -13,7 +13,7 @@ export default async function StudentDossierPage({
 }) {
   const { id } = await params;
   const studentId = Number(id);
-  const student = getStudent(studentId);
+  const student = getStudentShown(studentId);
 
   if (!student) {
     return (

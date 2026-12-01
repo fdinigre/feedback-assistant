@@ -153,3 +153,71 @@ export async function extractCoverTargets(assessmentId: number): Promise<CoverTa
 
   return { targets, mapping };
 }
+
+export type SuggestedTarget = { questionNumber: string; code: string | null; newTarget: string | null };
+
+/**
+ * For a paper with no learning targets on its cover: reads each question and picks the
+ * target from the teacher's own library that it primarily assesses. Where nothing in the
+ * library fits, it proposes a new wording in the library's style, which the caller files
+ * as a proposed target for the teacher to approve or merge. Nothing is stored here.
+ */
+export async function suggestTargetsFromQuestions(
+  assessmentId: number,
+  library: { code: string; name: string; unit: string | null }[]
+): Promise<SuggestedTarget[]> {
+  const assessment = getAssessment(assessmentId);
+  if (!assessment) throw new Error(`suggest-targets: assessment ${assessmentId} not found`);
+  const paperPath = resolveStoredPath(assessment.paper_file);
+  if (!paperPath) throw new Error("Upload the exam paper first, so the questions can be read.");
+  const questionNumbers = listQuestions(assessmentId).map((q) => q.number);
+  if (questionNumbers.length === 0) throw new Error("There are no questions yet: read the markscheme first.");
+
+  const paperText = (await extractFileText(paperPath)).join("\n\n").slice(0, 30000);
+  const byUnit = new Map<string, string[]>();
+  for (const t of library) byUnit.set(t.unit ?? "Other", [...(byUnit.get(t.unit ?? "Other") ?? []), `  ${t.code}  ${t.name}`]);
+  const libraryBlock =
+    library.length > 0
+      ? [...byUnit.entries()].map(([unit, lines]) => `${unit}:\n${lines.join("\n")}`).join("\n")
+      : "(the teacher's list is empty for this grade)";
+
+  const prompt = `A teacher's test has no learning targets printed on it. Read each question below and say
+which learning target it primarily assesses.
+
+THE TEACHER'S OWN LIST OF LEARNING TARGETS (code, then wording):
+${libraryBlock}
+
+THE TEST PAPER:
+--- PAPER START ---
+${paperText}
+--- PAPER END ---
+
+THE QUESTIONS TO MAP:
+${questionNumbers.map((n) => `- Question ${n}`).join("\n")}
+
+For each question:
+- If a target on the teacher's list is what the question mainly assesses, give its code exactly as
+  listed. Prefer the list: a close fit on the list beats a new wording.
+- Only if nothing on the list fits, write ONE new target for the skill the question mainly
+  assesses, in the same style as the list (a short "I can ..." statement naming one skill; no
+  question numbers, no context from the question such as names or objects).
+- Give one target per question, never both a code and a new wording.
+
+Return ONLY strict JSON, no prose, no code fences:
+{ "mapping": [ { "questionNumber": "<string>", "code": "<code from the list or null>", "newTarget": "<new wording or null>" }, ... ] }`;
+
+  const parsed = await runClaudeJson<{ mapping?: unknown }>({
+    purpose: "suggest-targets",
+    prompt,
+    forbiddenNames: getForbiddenNames(),
+  });
+  const codes = new Set(library.map((t) => t.code));
+  const rows = Array.isArray(parsed.mapping) ? (parsed.mapping as Record<string, unknown>[]) : [];
+  return rows
+    .map((m) => {
+      const code = typeof m.code === "string" && codes.has(m.code.trim()) ? m.code.trim() : null;
+      const newTarget = !code && typeof m.newTarget === "string" && m.newTarget.trim() ? m.newTarget.trim().slice(0, 240) : null;
+      return { questionNumber: String(m.questionNumber ?? "").trim(), code, newTarget };
+    })
+    .filter((m) => m.questionNumber && (m.code || m.newTarget));
+}

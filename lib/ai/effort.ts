@@ -32,6 +32,7 @@ export const EFFORT_SETTING_KEY: Record<EffortKind, string> = {
 
 /** Requests made while setting an assessment up, from the blank test and keys. */
 const SETUP_PURPOSES = new Set([
+  "guide-read",
   "myp-paper-vision",
   "myp-paper-extract",
   "myp-worked-solutions-vision",

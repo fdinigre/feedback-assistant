@@ -10,8 +10,5 @@ export function validateCriteria(criteria: Criterion[]): string | null {
   if (criteria.length === 0) {
     return "Select at least one criterion.";
   }
-  if (criteria.includes("C") && criteria.length < 2) {
-    return "Criterion C can never be selected alone — pair it with another criterion (A, B, or D).";
-  }
   return null;
 }

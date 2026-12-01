@@ -8,6 +8,7 @@ CREATE TABLE IF NOT EXISTS classes (
   programme TEXT NOT NULL DEFAULT 'MYP' CHECK (programme IN ('MYP', 'DP')),
   dp_year INTEGER, -- 1 or 2, NULL for MYP; Year 1 = grade 11, Year 2 = grade 12
   course TEXT, -- the teacher's own name for the course ("AA HL", "Financial Math"); NULL if none
+  subject TEXT, -- a key from lib/profiles/subjects.ts ("myp-sciences"); NULL = not set (mathematics defaults)
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
@@ -59,6 +60,8 @@ CREATE TABLE IF NOT EXISTS assessments (
   -- is required and pages go to the AI as they are (a typed PDF is still checked
   -- for roster names first). 0 = the page-1 mask is required, the safe default.
   no_name_mask INTEGER NOT NULL DEFAULT 0,
+  -- 1 = Criterion A is judged against its descriptors instead of points and thresholds.
+  a_by_descriptors INTEGER NOT NULL DEFAULT 0,
   -- The teacher's own instructions for how this assessment's reports are written.
   -- NULL = none. Mode 'add' puts them after the standard rules; 'replace' stands in for them.
   report_instructions TEXT,
@@ -245,6 +248,8 @@ CREATE TABLE IF NOT EXISTS ia_explorations (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   student_id INTEGER NOT NULL UNIQUE REFERENCES students(id),
   topic TEXT,
+  teacher_marking TEXT,      -- the teacher's own levels, reasons and instructions for this draft (read by the generator)
+  calibration_review TEXT,   -- JSON: the last comparison of the teacher's marking with the tool's feedback
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
@@ -455,4 +460,63 @@ CREATE TABLE IF NOT EXISTS student_aliases (
   source TEXT,                     -- where it was seen, e.g. 'conference schedule'
   created_at TEXT NOT NULL DEFAULT (datetime('now')),
   UNIQUE (alias)
+);
+
+-- A project (assessment_type 'project') read file by file: the text the grader
+-- reads, with figures described, and the checks run on it (spreadsheet audit,
+-- the Criterion A reader's findings). One row per submission.
+CREATE TABLE IF NOT EXISTS project_work (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  submission_id INTEGER NOT NULL UNIQUE REFERENCES submissions(id),
+  reading TEXT NOT NULL, -- JSON ProjectReading
+  checks TEXT, -- JSON ProjectChecks, NULL until graded
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+-- The personas of a class's persona library (Financial Math), read once from the
+-- library document: names, fixed facts, and the career / city / complication
+-- options students customise them with. JSON Persona[].
+CREATE TABLE IF NOT EXISTS class_personas (
+  class_id INTEGER PRIMARY KEY REFERENCES classes(id),
+  source_name TEXT NOT NULL,
+  personas TEXT NOT NULL,
+  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+-- The client a student works with all year: which persona, and their choices.
+-- source 'found' = read from the student's work and not yet confirmed.
+CREATE TABLE IF NOT EXISTS student_clients (
+  student_id INTEGER PRIMARY KEY REFERENCES students(id),
+  persona TEXT,
+  career TEXT,
+  city TEXT,
+  complication TEXT,
+  notes TEXT,
+  source TEXT NOT NULL DEFAULT 'teacher' CHECK (source IN ('found', 'teacher')),
+  evidence TEXT,
+  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+-- A subject guide the teacher uploaded, and what was read from it: the criteria
+-- and level descriptors for one subject and year. Nothing here is used until the
+-- teacher has confirmed it. One row per (subject, year); a new upload replaces it.
+CREATE TABLE IF NOT EXISTS subject_guides (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  subject TEXT NOT NULL, -- a key from lib/profiles/subjects.ts
+  year TEXT NOT NULL, -- 'MYP5' or 'DP'
+  file_name TEXT NOT NULL,
+  content TEXT NOT NULL, -- JSON: GuideContent
+  status TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft', 'confirmed')),
+  uploaded_at TEXT NOT NULL DEFAULT (datetime('now')),
+  confirmed_at TEXT,
+  UNIQUE (subject, year)
+);
+
+-- The short comments written beside a student's paper for the annotated copy
+-- (lib/annotate): one row per paper, the comments as a list. The teacher's edits
+-- are saved over the AI's; writing them again replaces the lot.
+CREATE TABLE IF NOT EXISTS paper_annotations (
+  submission_id INTEGER PRIMARY KEY REFERENCES submissions(id) ON DELETE CASCADE,
+  content TEXT NOT NULL, -- JSON PaperAnnotation[]
+  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
 );

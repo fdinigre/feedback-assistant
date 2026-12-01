@@ -1,7 +1,9 @@
 "use client";
 
+import { Help } from "@/app/_components/Help";
 import { flagBlocks, questionNeedsReview, stepIsUncertain, stepNeedsCheck } from "@/lib/submissions/review-state";
 import { canUseLineAsIs } from "@/lib/submissions/transcript-edits";
+import { isHandMark } from "@/lib/marks-import/labels";
 import type {
   GradingQuestion,
   QuestionRow,
@@ -9,6 +11,7 @@ import type {
   SheetDifference,
   TranscriptQuestion,
 } from "@/lib/types";
+import { effectivePoints } from "@/lib/assessment/ai-default";
 
 function SaveStatusNote({ status }: { status: SaveStatus | undefined }) {
   if (!status) return null;
@@ -28,6 +31,7 @@ export function QuestionPanel({
   onUseLineAsIs,
   onAcceptAsItStands,
   onToggleStepOmitted,
+  onAddStep,
   onSaveTranscript,
   savingTranscript,
   transcriptStatus,
@@ -51,6 +55,8 @@ export function QuestionPanel({
   onAcceptAsItStands: () => void;
   /** Take a line out of the answer, or put it back. */
   onToggleStepOmitted: (stepIndex: number) => void;
+  /** One more line to type into: for work the AI did not read. */
+  onAddStep: () => void;
   onSaveTranscript: () => void;
   savingTranscript: boolean;
   transcriptStatus?: SaveStatus;
@@ -65,6 +71,8 @@ export function QuestionPanel({
 }) {
   const disagree =
     grading && grading.proposedPoints !== grading.conservativePoints;
+  // Her own mark, typed or uploaded for a question the app never marked.
+  const handMark = grading ? isHandMark(grading.evidence) : false;
 
   // The question still wants your eyes on the transcript. A disagreement with
   // your own marking sheet outranks it: that one is about the grade, this one is
@@ -160,13 +168,29 @@ export function QuestionPanel({
 
       {/* Transcript */}
       {!transcript ? (
-        <p className="rounded border border-dashed border-slate-300 bg-slate-50 p-3 text-sm text-slate-500">
-          No transcript yet for this question. Run transcription first.
-        </p>
-      ) : transcript.blank ? (
-        <p className="rounded border border-dashed border-amber-300 bg-amber-50 p-3 text-sm text-amber-800">
-          Marked blank — no work submitted for this question.
-        </p>
+        <div className="rounded border border-dashed border-slate-300 bg-slate-50 p-3 text-sm text-slate-600">
+          <p>No transcript yet for this question. Run transcription first, or type the working yourself.</p>
+          <button
+            type="button"
+            onClick={onAddStep}
+            className="mt-2 rounded border border-slate-300 bg-white px-2 py-1 text-xs font-medium text-slate-800 hover:bg-slate-100"
+          >
+            Type the student&rsquo;s working
+          </button>
+        </div>
+      ) : transcript.steps.length === 0 ? (
+        // Read as blank. If the student did write something, it can be typed in
+        // here — transcribing the whole paper again is no longer the only fix.
+        <div className="rounded border border-dashed border-amber-300 bg-amber-50 p-3 text-sm text-amber-800">
+          <p>Marked blank — no work was read for this question.</p>
+          <button
+            type="button"
+            onClick={onAddStep}
+            className="mt-2 rounded border border-amber-400 bg-white px-2 py-1 text-xs font-medium text-amber-900 hover:bg-amber-100"
+          >
+            The student did answer: type the working
+          </button>
+        </div>
       ) : (
         <div className="space-y-2">
           {transcript.steps.map((step, i) => (
@@ -211,6 +235,13 @@ export function QuestionPanel({
               </button>
             </div>
           ))}
+          <button
+            type="button"
+            onClick={onAddStep}
+            className="rounded border border-slate-300 px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100"
+          >
+            + Add a line the AI missed
+          </button>
           {transcript.steps.some((_, i) => stepNeedsCheck(transcript, i)) && (
             <p className="text-xs text-amber-700">
               Orange lines have a part the AI couldn&apos;t read ([?]) — fix it, or mark it unreadable.
@@ -342,36 +373,63 @@ export function QuestionPanel({
       {/* Grading */}
       {grading && (
         <div className="mt-4 border-t border-slate-100 pt-4">
+          {disagree ? (
+            <>
+              <p className="mb-2 text-sm text-amber-900">
+                The two readings of this answer disagree. Set the final points below; until you do, the
+                stricter mark is the one that counts.
+              </p>
           <div
-            className={`grid grid-cols-2 gap-3 rounded p-3 ${
-              disagree ? "bg-amber-50 border border-amber-300" : "bg-slate-50"
-            }`}
+            className="grid grid-cols-2 gap-3 rounded border border-amber-300 bg-amber-50 p-3"
           >
             <div>
-              <p className="text-xs font-medium uppercase text-slate-500">Proposed</p>
+              <div className="text-xs font-medium uppercase text-slate-500">Proposed<Help term="proposed" label="the proposed mark" /></div>
               <p className="text-lg font-semibold">
                 {grading.proposedPoints} / {question.max_points}
               </p>
             </div>
             <div>
-              <p className="text-xs font-medium uppercase text-slate-500">Conservative</p>
+              <div className="text-xs font-medium uppercase text-slate-500">Conservative<Help term="conservative" label="the conservative mark" /></div>
               <p className="text-lg font-semibold">
                 {grading.conservativePoints} / {question.max_points}
               </p>
             </div>
           </div>
+            </>
+          ) : handMark ? (
+            <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 rounded bg-slate-50 p-3">
+              <p className="text-xs font-medium uppercase text-slate-500">Your mark</p>
+              <p className="text-lg font-semibold">
+                {grading.finalPoints ?? grading.proposedPoints} / {question.max_points}
+              </p>
+              <p className="text-xs text-slate-600">
+                Entered by you. Run grading if you want the app&rsquo;s reading beside it; your mark stays.
+              </p>
+            </div>
+          ) : (
+            // Both readings gave the same mark: one number says it, not two columns.
+            <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 rounded bg-slate-50 p-3">
+              <p className="text-xs font-medium uppercase text-slate-500">The app&rsquo;s mark</p>
+              <p className="text-lg font-semibold">
+                {grading.proposedPoints} / {question.max_points}
+              </p>
+              <p className="text-xs text-slate-600">Both readings agree.</p>
+            </div>
+          )}
 
           {disagree && grading.conservativeArgument && (
             <p className="mt-2 rounded border border-amber-200 bg-amber-50 p-2 text-sm text-amber-900">
-              <span className="font-semibold">Conservative argument: </span>
+              <span className="font-semibold">Why the stricter reading gave less: </span>
               {grading.conservativeArgument}
             </p>
           )}
 
-          <p className="mt-2 text-sm text-slate-700">
-            <span className="font-semibold">Evidence: </span>
-            {grading.evidence}
-          </p>
+          {!handMark && (
+            <p className="mt-2 text-sm text-slate-700">
+              <span className="font-semibold">Evidence: </span>
+              {grading.evidence}
+            </p>
+          )}
 
           {grading.followThrough && (
             <span className="mt-2 inline-block rounded bg-sky-100 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-sky-700">
@@ -386,7 +444,7 @@ export function QuestionPanel({
               min={0}
               max={question.max_points}
               step="any"
-              value={grading.finalPoints ?? grading.conservativePoints}
+              value={effectivePoints(grading)}
               onChange={(e) => onFinalPointsChange(Number(e.target.value))}
               className="w-24 rounded border border-slate-300 px-2 py-1 text-sm"
             />

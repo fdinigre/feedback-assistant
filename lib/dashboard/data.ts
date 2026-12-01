@@ -6,7 +6,6 @@ import {
   getExternalDataBySource,
   getIaExplorationByStudent,
   getReport,
-  getStudent,
   listAssessments,
   listClasses,
   listIaDeadlines,
@@ -15,6 +14,7 @@ import {
   listStudents,
   listSubmissions,
   listTranscripts,
+  getStudentShown,
 } from "@/lib/db/queries";
 import { computeCompleteness, displayStatus } from "@/lib/assessment/completeness";
 import { findDuplicateSubmissionIds } from "@/lib/intake/batch";
@@ -62,7 +62,7 @@ export function getNeedsAttentionItems(): NeedsAttentionItem[] {
     for (const s of submissions) {
       if (s.status === "absent") continue;
 
-      const student = s.student_id !== null ? (getStudent(s.student_id) ?? null) : null;
+      const student = s.student_id !== null ? (getStudentShown(s.student_id) ?? null) : null;
 
       if (duplicateIds.has(s.id)) {
         items.push({

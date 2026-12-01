@@ -131,6 +131,7 @@ export function DpQuestionPanel({
   onUseLineAsIs,
   onAcceptAsItStands,
   onToggleStepOmitted,
+  onAddStep,
   onSaveTranscript,
   savingTranscript,
   transcriptStatus,
@@ -153,6 +154,8 @@ export function DpQuestionPanel({
   onAcceptAsItStands: () => void;
   /** Take a line out of the answer, or put it back. */
   onToggleStepOmitted: (stepIndex: number) => void;
+  /** One more line to type into: for work the AI did not read. */
+  onAddStep: () => void;
   onSaveTranscript: () => void;
   savingTranscript: boolean;
   transcriptStatus?: SaveStatus;
@@ -245,13 +248,29 @@ export function DpQuestionPanel({
 
       {/* Transcript — same editable/illegible-flag UX as MYP, same route. */}
       {!transcript ? (
-        <p className="rounded border border-dashed border-slate-300 bg-slate-50 p-3 text-sm text-slate-500">
-          No transcript yet for this question. Run transcription first.
-        </p>
-      ) : transcript.blank ? (
-        <p className="rounded border border-dashed border-amber-300 bg-amber-50 p-3 text-sm text-amber-800">
-          Marked blank — no work submitted for this question.
-        </p>
+        <div className="rounded border border-dashed border-slate-300 bg-slate-50 p-3 text-sm text-slate-600">
+          <p>No transcript yet for this question. Run transcription first, or type the working yourself.</p>
+          <button
+            type="button"
+            onClick={onAddStep}
+            className="mt-2 rounded border border-slate-300 bg-white px-2 py-1 text-xs font-medium text-slate-800 hover:bg-slate-100"
+          >
+            Type the student&rsquo;s working
+          </button>
+        </div>
+      ) : transcript.steps.length === 0 ? (
+        // Read as blank. If the student did write something, it can be typed in
+        // here — transcribing the whole paper again is no longer the only fix.
+        <div className="rounded border border-dashed border-amber-300 bg-amber-50 p-3 text-sm text-amber-800">
+          <p>Marked blank — no work was read for this question.</p>
+          <button
+            type="button"
+            onClick={onAddStep}
+            className="mt-2 rounded border border-amber-400 bg-white px-2 py-1 text-xs font-medium text-amber-900 hover:bg-amber-100"
+          >
+            The student did answer: type the working
+          </button>
+        </div>
       ) : (
         <div className="space-y-2">
           {transcript.steps.map((step, i) => (
@@ -296,6 +315,13 @@ export function DpQuestionPanel({
               </button>
             </div>
           ))}
+          <button
+            type="button"
+            onClick={onAddStep}
+            className="rounded border border-slate-300 px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100"
+          >
+            + Add a line the AI missed
+          </button>
           {transcript.steps.some((_, i) => stepNeedsCheck(transcript, i)) && (
             <p className="text-xs text-amber-700">
               Orange lines have a part the AI couldn&apos;t read ([?]) — fix it, or mark it unreadable.

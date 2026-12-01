@@ -1,3 +1,4 @@
+import { SubmitButton } from "@/app/_components/SubmitButton";
 import { IA_MILESTONES, type IaMilestone } from "@/lib/types";
 import { MILESTONE_LABELS } from "@/app/ia/_components/DeadlineEditor";
 import { toggleMilestoneAction } from "../../actions";
@@ -43,12 +44,9 @@ export function MilestoneList({
             {MANUAL.includes(m) ? (
               <form action={toggleMilestoneAction.bind(null, studentId, m)} className="mt-2">
                 <input type="hidden" name="complete" value={done ? "false" : "true"} />
-                <button
-                  type="submit"
-                  className="rounded border border-slate-300 px-2 py-1 text-xs font-medium hover:bg-slate-100"
-                >
+                <SubmitButton pendingLabel="Working…" className="rounded border border-slate-300 px-2 py-1 text-xs font-medium hover:bg-slate-100">
                   {done ? "Mark not done" : "Mark done"}
-                </button>
+                </SubmitButton>
               </form>
             ) : (
               <p className="mt-2 text-xs text-slate-400">Set automatically</p>

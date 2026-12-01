@@ -1,6 +1,7 @@
 import "server-only";
 
 import { collectToddleComments, parseComment } from "@/lib/export/toddle-doc";
+import { PRACTICE_PROMPT_HEADING } from "@/lib/report/gem-prompt";
 import { createZip } from "@/lib/export/zip";
 import type { AssessmentRow } from "@/lib/types";
 
@@ -84,7 +85,12 @@ const STYLES = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 
 export function buildToddlePagesDocx(assessment: AssessmentRow): { buffer: Buffer; studentCount: number } {
   const { entries } = collectToddleComments(assessment);
-  const body = entries.map((e, i) => studentPage(e.name, e.comment, i === 0)).join("");
+  // The practice prompt stays on the student's page, under its own heading after the comment.
+  const body = entries
+    .map((e, i) =>
+      studentPage(e.name, e.practicePrompt ? `${e.comment}\n\n${PRACTICE_PROMPT_HEADING}\n\n${e.practicePrompt}` : e.comment, i === 0)
+    )
+    .join("");
   // A4 with 2.5 cm margins.
   const document = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">

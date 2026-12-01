@@ -84,6 +84,12 @@ export function MistakesOverview({ assessmentId, data }: { assessmentId: number;
         </div>
       )}
 
+      {data.targets.length > 0 && (
+        <div className="mt-6">
+          <BarGroup title="Prior-knowledge learning targets" rows={data.targets} sorted={n} />
+        </div>
+      )}
+
       {data.skills.length > 0 && (
         <div className="mt-6">
           <BarGroup title="Core skills it happened in" rows={data.skills} sorted={n} />

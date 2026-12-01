@@ -4,6 +4,8 @@ import { getExternalDataBySource, listCriterionLevels, listGradings, listQuestio
 import { listGradedSubmissions } from "@/lib/students/shared";
 import { sumQuestionMarks, pickFinal } from "@/lib/submissions/dp-calc";
 import type { DpGradingQuestion } from "@/lib/types";
+import { effectivePointsLoose } from "@/lib/assessment/ai-default";
+import { effectiveLevel } from "@/lib/assessment/ai-default";
 
 export type PotentialVsAttainment = {
   map: Record<string, string> | null;
@@ -39,14 +41,11 @@ export function computePotentialVsAttainment(studentId: number): PotentialVsAtta
       const question = questionById.get(grading.question_id);
       if (!question) continue;
       // DP gradings hold sub-part awards (capped final total); MYP gradings default to
-      // the conservative pass. Fall back to 0 so a missing field never yields NaN.
+      // the proposed pass. Fall back to 0 so a missing field never yields NaN.
       const content = grading.content as Record<string, unknown>;
       earnedTotal += Array.isArray(content.subparts)
         ? sumQuestionMarks(grading.content as unknown as DpGradingQuestion, question.dp_scheme, pickFinal)
-        : ((content.finalPoints as number | null) ??
-          (content.conservativePoints as number | undefined) ??
-          (content.proposedPoints as number | undefined) ??
-          0);
+        : effectivePointsLoose(content);
       maxTotal += question.max_points;
     }
   }
@@ -64,7 +63,7 @@ export function computePotentialVsAttainment(studentId: number): PotentialVsAtta
       const levels = listCriterionLevels(latest.submission.id);
       const criterionA = levels.find((l) => l.criterion === "A");
       if (criterionA) {
-        const level = criterionA.level_final ?? criterionA.level_conservative;
+        const level = effectiveLevel(criterionA, latest.assessment);
         if (level <= 4) underperformanceNote = true;
       }
     }

@@ -6,6 +6,8 @@ import path from "node:path";
 import * as mupdf from "mupdf";
 import mammoth from "mammoth";
 import { inlineDocxMath } from "./docx-math";
+import { inlineDocxNumbering } from "./docx-numbering";
+import { SPREADSHEET_EXTENSIONS, extractSpreadsheetText } from "./extract-spreadsheet";
 
 /** Extracts text page-by-page from a PDF using mupdf's structured text extraction. */
 export function extractPdfPageTexts(filePath: string): string[] {
@@ -22,10 +24,16 @@ export function extractPdfPageTexts(filePath: string): string[] {
 
 /**
  * Extracts raw text from a .docx file. No page concept — returned as a single "page".
- * Equations are turned into plain text first: the Word reader on its own drops them.
+ * Equations and automatic list numbers are turned into plain text first: the Word
+ * reader on its own drops both.
  */
-export async function extractDocxText(filePath: string): Promise<string> {
-  let buffer: Buffer = fs.readFileSync(filePath);
+export async function extractDocxText(filePath: string, prepared?: Buffer): Promise<string> {
+  let buffer: Buffer = prepared ?? fs.readFileSync(filePath);
+  try {
+    buffer = await inlineDocxNumbering(buffer);
+  } catch {
+    // A file the numbering pass can't open is still read as it was, numbers aside.
+  }
   try {
     buffer = await inlineDocxMath(buffer);
   } catch {
@@ -47,6 +55,9 @@ export async function extractFileText(filePath: string): Promise<string[]> {
   if (ext === ".docx") {
     const text = await extractDocxText(filePath);
     return [text];
+  }
+  if (SPREADSHEET_EXTENSIONS.includes(ext)) {
+    return extractSpreadsheetText(filePath);
   }
   throw new Error(`extractFileText: unsupported file extension "${ext}" for ${filePath}`);
 }

@@ -11,6 +11,7 @@ import { formatTestScore, testScore } from "@/lib/assessment/test-score";
 import { injectNameSections } from "@/lib/render/names";
 import { renderReportMarkdown, safeFileBase } from "@/lib/render/report-file";
 import type { AssessmentRow, SubmissionRow } from "@/lib/types";
+import { effectiveLevel } from "@/lib/assessment/ai-default";
 
 export type SubmissionReport = {
   /** Filename stem, without extension — the student's name, made file-safe. */
@@ -59,7 +60,7 @@ export function buildSubmissionReport(
     if (levels.length > 0) {
       gradeLine =
         "Levels: " +
-        levels.map((l) => `${l.criterion}:${l.level_final ?? l.level_conservative}`).join(", ");
+        levels.map((l) => `${l.criterion}:${effectiveLevel(l, assessment)}`).join(", ");
     }
   }
 

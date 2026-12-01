@@ -15,10 +15,13 @@ import type { IaDocumentRow, IaMathCheck, IaMathFinding } from "@/lib/types";
  * check goes a few pages at a time — so this only guards against a wrong file.
  */
 const MAX_PAGES = 80;
-/** Pages checked per AI call. A whole 20-page draft in one call can run past the 10-minute limit. */
-const PAGES_PER_CHUNK = 6;
-/** Chunks of one draft checked at the same time. */
-const CHUNKS_AT_ONCE = 2;
+/** Pages checked per AI call: short chunks finish in a minute or two each, and all run together. */
+const PAGES_PER_CHUNK = 4;
+/**
+ * Chunks of one draft checked at the same time. All of a typical draft's chunks go
+ * at once (a 30-page draft is 8 chunks), so the check takes one wave, not two.
+ */
+const CHUNKS_AT_ONCE = 8;
 
 const KINDS = ["calculation", "method", "notation", "reasoning", "accuracy", "other"] as const;
 
@@ -139,11 +142,14 @@ type Checked = { location: string; what: string };
 type ChunkResult = { findings: IaMathFinding[]; checkedSummary: string; checked: Checked[]; uncheckable: string[] };
 
 async function runOne(prompt: string, images: string[], forbiddenNames: string[]): Promise<ChunkResult> {
+  // Checking arithmetic and notation against page images is well within the faster
+  // model; the criterion judgement in feedback.ts keeps the default.
   const raw = await runClaudeJson<Partial<IaMathCheck>>({
     purpose: "ia-math-check",
     forbiddenNames,
     prompt,
     imagePaths: images,
+    model: "sonnet",
   });
   const clean = (s: unknown) => scrubOutput(String(s ?? ""), forbiddenNames).text;
   return {

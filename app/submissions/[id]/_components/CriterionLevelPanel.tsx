@@ -1,13 +1,14 @@
 "use client";
 
 import { LEVEL_BANDS } from "@/lib/assessment/bands";
+import { isTeacherSetLevel } from "@/lib/marks-import/labels";
 import { describeSuggestion, suggestLevel } from "@/lib/assessment/descriptor-band";
 import type {
   CriterionLevelRow,
   DescriptorCheckRow,
   RubricDescriptorRow,
-  SaveStatus,
-} from "@/lib/types";
+  SaveStatus, AssessmentType } from "@/lib/types";
+import { defaultsToProposed, effectiveLevel } from "@/lib/assessment/ai-default";
 
 /** The tick on record: the teacher's where she has made one, else the grader's. */
 function tickOf(check: DescriptorCheckRow | undefined): boolean | null {
@@ -121,8 +122,11 @@ export function CriterionLevelPanel({
   onSave,
   saving,
   statuses,
+  assessmentType,
 }: {
   levels: CriterionLevelRow[];
+  /** Decides which AI pass is the default until the teacher decides (see ai-default.ts). */
+  assessmentType?: AssessmentType | null;
   descriptors: RubricDescriptorRow[];
   checkByDescriptorId: Record<number, DescriptorCheckRow>;
   onToggleDescriptor: (criterion: string, descriptorId: number, met: boolean) => void;
@@ -134,7 +138,8 @@ export function CriterionLevelPanel({
   if (levels.length === 0) {
     return (
       <div className="rounded-lg border border-dashed border-slate-300 bg-slate-50 p-6 text-center text-sm text-slate-500">
-        No criterion levels yet. Run grading first.
+        No criterion levels yet. Run grading for the app&rsquo;s reading, or set your own levels in the
+        Grades table on the assessment&rsquo;s submissions page.
       </div>
     );
   }
@@ -143,6 +148,7 @@ export function CriterionLevelPanel({
     <div className="space-y-3">
       {levels.map((cl) => {
         const disagree = cl.level_proposed !== cl.level_conservative;
+        const proposedIsDefault = defaultsToProposed({ assessment_type: assessmentType ?? null });
         return (
           <div
             key={cl.criterion}
@@ -153,20 +159,33 @@ export function CriterionLevelPanel({
             <h3 className="mb-2 text-sm font-semibold uppercase tracking-wide text-slate-600">
               Criterion {cl.criterion}
             </h3>
-            <div
-              className={`grid grid-cols-2 gap-3 rounded p-3 ${
-                disagree ? "border border-amber-300 bg-amber-50" : "bg-slate-50"
-              }`}
-            >
-              <div>
-                <p className="text-xs font-medium uppercase text-slate-500">Proposed level</p>
+            {disagree ? (
+              <>
+                <p className="mb-2 text-sm text-amber-900">
+                  The two readings give different levels. Set the final level below; until you do, the
+                  {proposedIsDefault ? " first (proposed)" : " stricter"} one is the one that counts.
+                </p>
+                <div className="grid grid-cols-2 gap-3 rounded border border-amber-300 bg-amber-50 p-3">
+                  <div>
+                    <p className="text-xs font-medium uppercase text-slate-500">Proposed level{proposedIsDefault ? " · default" : ""}</p>
+                    <p className="text-lg font-semibold">{cl.level_proposed}</p>
+                  </div>
+                  <div>
+                    <p className="text-xs font-medium uppercase text-slate-500">Conservative level{!proposedIsDefault ? " · default" : ""}</p>
+                    <p className="text-lg font-semibold">{cl.level_conservative}</p>
+                  </div>
+                </div>
+              </>
+            ) : (
+              // Both readings agree: one level says it.
+              <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 rounded bg-slate-50 p-3">
+                <p className="text-xs font-medium uppercase text-slate-500">
+                  {isTeacherSetLevel(cl.evidence) ? "Your level" : <>The app&rsquo;s level</>}
+                </p>
                 <p className="text-lg font-semibold">{cl.level_proposed}</p>
+                {!isTeacherSetLevel(cl.evidence) && <p className="text-xs text-slate-600">Both readings agree.</p>}
               </div>
-              <div>
-                <p className="text-xs font-medium uppercase text-slate-500">Conservative level</p>
-                <p className="text-lg font-semibold">{cl.level_conservative}</p>
-              </div>
-            </div>
+            )}
             <p className="mt-2 whitespace-pre-line text-sm text-slate-700">
               <span className="font-semibold">Evidence: </span>
               {cl.evidence}
@@ -184,7 +203,7 @@ export function CriterionLevelPanel({
                 type="number"
                 min={0}
                 max={8}
-                value={cl.level_final ?? cl.level_conservative}
+                value={effectiveLevel(cl, { assessment_type: assessmentType ?? null })}
                 onChange={(e) => onLevelFinalChange(cl.criterion, Number(e.target.value))}
                 className="w-20 rounded border border-slate-300 px-2 py-1 text-sm"
               />

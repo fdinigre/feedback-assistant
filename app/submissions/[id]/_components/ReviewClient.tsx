@@ -12,6 +12,8 @@ import {
   resolveFlag,
   toggleStepOmitted,
   acceptLineAsIs,
+  addStep,
+  emptyTranscript,
 } from "@/lib/submissions/transcript-edits";
 import { useRouter } from "next/navigation";
 import type {
@@ -33,14 +35,17 @@ import type {
 } from "@/lib/types";
 import type { SubmissionNav } from "@/lib/submissions/nav";
 import { Breadcrumb } from "@/app/_components/Breadcrumb";
-import { PageViewer } from "./PageViewer";
+import { SubmissionFilesViewer } from "./SubmissionFilesViewer";
+import type { FileTab } from "@/lib/intake/file-tabs";
 import { QuestionPanel } from "./QuestionPanel";
 import { CriterionLevelPanel } from "./CriterionLevelPanel";
 import { ReportEditor } from "./ReportEditor";
-import { OutputsPanel } from "./OutputsPanel";
+import { MypCoverSummary } from "./CoverSummary";
 import { MarksSummary } from "./MarksSummary";
 import { questionNeedsReview } from "@/lib/submissions/review-state";
 import { applySheetMarksAction, keepAppMarkAction } from "@/lib/marks-import/actions";
+import { effectiveLevel, effectivePoints } from "@/lib/assessment/ai-default";
+import { useResumePaperRun } from "@/app/_components/useResumePaperRun";
 
 type PipelineEndpoint = "transcribe" | "grade" | "report";
 
@@ -96,6 +101,7 @@ export function ReviewClient({
   sheetDifferences,
   report,
   nav,
+  fileTabs,
 }: {
   submission: SubmissionRow;
   assessment: AssessmentRow;
@@ -109,6 +115,8 @@ export function ReviewClient({
   sheetDifferences: SheetDifference[];
   report: ReportRow | null;
   nav: SubmissionNav;
+  /** One tab per file the student handed in (projects); a plain scan has one. */
+  fileTabs: FileTab[];
 }) {
   const router = useRouter();
   const studentName = student?.name ?? "the student";
@@ -207,12 +215,15 @@ export function ReviewClient({
   const [savingGrading, setSavingGrading] = useState<Record<number, boolean>>({});
   const [savingLevel, setSavingLevel] = useState<Record<string, boolean>>({});
   const [savingReport, setSavingReport] = useState(false);
+  const [reportSaveFailed, setReportSaveFailed] = useState(false);
   const [approving, setApproving] = useState(false);
 
   const [gradingStatus, setGradingStatus] = useState<Record<number, SaveStatus | undefined>>({});
   const [levelStatus, setLevelStatus] = useState<Record<string, SaveStatus | undefined>>({});
 
   const [running, setRunning] = useState<PipelineEndpoint | null>(null);
+  // A step still running on the server (left earlier, or from the class run) shows as running here.
+  useResumePaperRun(submission.id, running, setRunning, (s) => (s === "transcribe" || s === "grade" || s === "report" ? s : null));
   const [pipelineError, setPipelineError] = useState<string | null>(null);
   const [gradeUnresolved, setGradeUnresolved] = useState<string[] | null>(null);
 
@@ -231,7 +242,12 @@ export function ReviewClient({
   /** Applies an edit to one question's transcript and queues it to save. */
   function editTranscript(questionId: number, edit: (t: TranscriptQuestion) => TranscriptQuestion) {
     autosave.markDirty(questionId);
-    setTranscriptMap((m) => (m[questionId] ? { ...m, [questionId]: edit(m[questionId]) } : m));
+    setTranscriptMap((m) => {
+      // A question with no transcript at all starts from an empty one, so the
+      // teacher can type the working in herself.
+      const number = questions.find((q) => q.id === questionId)?.number ?? "";
+      return { ...m, [questionId]: edit(m[questionId] ?? emptyTranscript(number)) };
+    });
   }
 
   // Marks on the teacher's uploaded sheet that disagree with the app's, by question.
@@ -258,8 +274,12 @@ export function ReviewClient({
   }
 
   async function saveGrading(questionId: number) {
-    const content = gradingMap[questionId];
-    if (!content) return;
+    const current = gradingMap[questionId];
+    if (!current) return;
+    // Saving IS the decision: pin the mark on screen even when the box was never
+    // edited. Without this, Save on an untouched box sent no mark at all, showed
+    // "Saved", and recorded nothing.
+    const content = { ...current, finalPoints: effectivePoints(current) };
     setSavingGrading((s) => ({ ...s, [questionId]: true }));
     setGradingStatus((s) => ({ ...s, [questionId]: undefined }));
     try {
@@ -380,7 +400,7 @@ export function ReviewClient({
         body: JSON.stringify({
           submissionId: submission.id,
           criterion,
-          levelFinal: row.level_final ?? row.level_conservative,
+          levelFinal: effectiveLevel(row, assessment),
         }),
       });
       if (res.ok) {
@@ -410,6 +430,7 @@ export function ReviewClient({
   async function saveReport() {
     if (!sections) return;
     setSavingReport(true);
+    setReportSaveFailed(false);
     try {
       const res = await fetch("/api/review/report", {
         method: "POST",
@@ -420,6 +441,9 @@ export function ReviewClient({
         const json = await res.json();
         setSections(json.report.sections);
         setReportStatus(json.report.status);
+      } else {
+        setReportSaveFailed(true);
+        setPipelineError("The report could not be saved, so nothing was changed. Try again.");
       }
     } finally {
       setSavingReport(false);
@@ -595,41 +619,70 @@ export function ReviewClient({
         </a>
       </div>
 
-      <div className="mb-6 flex flex-wrap items-center gap-3 rounded-lg border border-slate-200 bg-white p-4">
-        <button
-          type="button"
-          onClick={() => runPipeline("transcribe")}
-          disabled={running !== null}
-          className="rounded-md bg-slate-900 px-3 py-1.5 text-sm font-medium text-white hover:bg-slate-700 disabled:opacity-50"
-        >
-          {running === "transcribe" ? "Transcribing…" : "Run transcription"}
-        </button>
-        <button
-          type="button"
-          onClick={() => runPipeline("grade")}
-          disabled={running !== null}
-          className="rounded-md bg-slate-900 px-3 py-1.5 text-sm font-medium text-white hover:bg-slate-700 disabled:opacity-50"
-        >
-          {running === "grade" ? "Grading…" : "Run grading"}
-        </button>
-        <button
-          type="button"
-          onClick={() => runPipeline("report")}
-          disabled={running !== null}
-          className="rounded-md bg-slate-900 px-3 py-1.5 text-sm font-medium text-white hover:bg-slate-700 disabled:opacity-50"
-        >
-          {running === "report" ? "Generating…" : "Generate report"}
-        </button>
-        {gradings.length > 0 && (
-          <button
-            type="button"
-            onClick={acceptAllGrading}
-            className="rounded-md border border-slate-300 px-3 py-1.5 text-sm font-medium hover:bg-slate-100"
-          >
-            Accept all proposed points
-          </button>
-        )}
-      </div>
+      {(() => {
+        // One of these is the thing to do next; the other two are for running a step again.
+        // A paper nobody is assigned to cannot be read yet, so no step is offered as the next one.
+        const next: "transcribe" | "grade" | "report" | null = !student
+          ? null
+          : transcripts.length === 0
+            ? "transcribe"
+            : gradings.length === 0
+              ? "grade"
+              : !sections
+                ? "report"
+                : null;
+        const primary =
+          "rounded-md bg-blue-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50";
+        const secondary =
+          "rounded-md border border-slate-300 px-3 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50";
+        const hint = !student
+          ? "Next: assign this paper to a student on the papers page. It cannot be read until it has one."
+          : next === "transcribe"
+            ? "Next: have the app read this paper."
+            : next === "grade"
+              ? "Next: check anything it could not read below, then have the app mark it."
+              : next === "report"
+                ? "Next: check the marks below, then have the app write the report."
+                : reportStatus === "approved"
+                  ? "This paper is approved. The buttons here run a step again."
+                  : "Next: check the marks and the report below, then approve at the bottom. The buttons here run a step again.";
+        return (
+          <div className="mb-6 rounded-lg border border-slate-200 bg-white p-4">
+            <p className="mb-3 text-sm text-slate-700">{hint}</p>
+            <div className="flex flex-wrap items-center gap-3">
+              <button
+                type="button"
+                onClick={() => runPipeline("transcribe")}
+                disabled={running !== null}
+                className={next === "transcribe" ? primary : secondary}
+              >
+                {running === "transcribe" ? "Transcribing…" : "Run transcription"}
+              </button>
+              <button
+                type="button"
+                onClick={() => runPipeline("grade")}
+                disabled={running !== null}
+                className={next === "grade" ? primary : secondary}
+              >
+                {running === "grade" ? "Grading…" : "Run grading"}
+              </button>
+              <button
+                type="button"
+                onClick={() => runPipeline("report")}
+                disabled={running !== null}
+                className={next === "report" ? primary : secondary}
+              >
+                {running === "report" ? "Generating…" : "Generate report"}
+              </button>
+              {gradings.length > 0 && (
+                <button type="button" onClick={acceptAllGrading} className={secondary}>
+                  Accept all proposed points
+                </button>
+              )}
+            </div>
+          </div>
+        );
+      })()}
 
       {pipelineError && (
         <div className="mb-6 rounded border border-rose-300 bg-rose-50 p-3 text-sm text-rose-800">
@@ -666,10 +719,11 @@ export function ReviewClient({
       <div className="grid grid-cols-1 gap-6 lg:h-[calc(100vh-9rem)] lg:min-h-[34rem] lg:grid-cols-2">
         <div className="flex min-h-0 flex-col">
           <h2 className="mb-2 shrink-0 text-lg font-semibold tracking-tight">The paper</h2>
-          <PageViewer
+          <SubmissionFilesViewer
             submissionId={submission.id}
             pageCount={submission.page_count}
             scratchPages={submission.scratch_pages}
+            tabs={fileTabs}
           />
         </div>
 
@@ -736,6 +790,7 @@ export function ReviewClient({
                     onToggleStepOmitted={(stepIndex) =>
                       editTranscript(q.id, (t) => toggleStepOmitted(t, stepIndex))
                     }
+                    onAddStep={() => editTranscript(q.id, addStep)}
                     onIllegibleResolvedTextChange={(flagIndex, text) =>
                       editTranscript(q.id, (t) => resolveFlag(t, flagIndex, text))
                     }
@@ -766,6 +821,7 @@ export function ReviewClient({
       <div className="mt-8">
             <h2 className="mb-3 text-lg font-semibold tracking-tight">Criterion levels</h2>
             <CriterionLevelPanel
+              assessmentType={assessment.assessment_type}
               levels={Object.values(levelMap)}
               descriptors={rubricDescriptors}
               checkByDescriptorId={checkMap}
@@ -789,9 +845,23 @@ export function ReviewClient({
             onChange={setSections}
             onSave={saveReport}
             saving={savingReport}
+            saveFailed={reportSaveFailed}
             onApprove={approveReport}
             approving={approving}
             status={reportStatus}
+            outputs={{
+              studentName,
+              classId: student?.class_id ?? null,
+              pseudonym: studentPseudonym,
+              summary: (
+                <MypCoverSummary
+                  assessmentType={assessment.assessment_type}
+                  questions={questions}
+                  gradingByQuestionId={gradingByQuestionId}
+                  criterionLevels={Object.values(levelMap)}
+                />
+              ),
+            }}
           />
         ) : (
           <p className="rounded border border-dashed border-slate-300 bg-slate-50 p-4 text-sm text-slate-500">
@@ -800,18 +870,17 @@ export function ReviewClient({
         )}
       </div>
 
-      {reportStatus === "approved" && sections && (
+      {reportStatus === "approved" && sections && student && (
         <div className="mt-6">
-          <h2 className="mb-3 text-lg font-semibold tracking-tight">Outputs</h2>
-          <OutputsPanel
-            studentName={studentName}
-            classId={student?.class_id ?? null}
-            pseudonym={studentPseudonym}
-            questions={questions}
-            gradingByQuestionId={gradingByQuestionId}
-            criterionLevels={Object.values(levelMap)}
-            sections={sections}
-          />
+          {(
+            <p className="mb-4 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-900">
+              Approved. These marks and levels now count on{" "}
+              <a href={`/students/${student.id}`} className="font-medium underline underline-offset-2">
+                {studentName}&rsquo;s page
+              </a>
+              , and the report is in the class exports.
+            </p>
+          )}
         </div>
       )}
     </div>

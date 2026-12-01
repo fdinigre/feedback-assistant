@@ -19,6 +19,68 @@ import { resolveStoredPath } from "@/lib/assessment/file-paths";
 import { runClaudeJson } from "@/lib/pipeline/run";
 import { reconcileSubParts } from "@/lib/pipeline/subparts";
 import { omitCrossedOut } from "@/lib/submissions/transcript-edits";
+import { subjectKeyOf } from "@/lib/profiles/assessment-subject";
+import { dpSubjectTitle } from "@/lib/profiles/dp-rules";
+import { wordingFor } from "@/lib/profiles/marking";
+import { listSubmissionDocuments, type SubmissionDocumentRow } from "@/lib/db/queries";
+
+/** Most text from a submission's Word files and spreadsheets that goes in one prompt. */
+const MAX_DOCUMENT_CHARS = 60000;
+
+/**
+ * The extra files of a project, for the transcription prompt. Word files and
+ * spreadsheets go as their text (roster names already taken out when stored).
+ * A page of an added PDF that has a roster name in its text is not sent as an
+ * image at all: its text goes instead, with the name taken out. File names are
+ * never sent, since students name their files after themselves.
+ */
+function documentsForPrompt(
+  docs: SubmissionDocumentRow[],
+  forbiddenNames: string[]
+): { block: string; withheldPages: Set<number> } {
+  const withheldPages = new Set<number>();
+  const parts: string[] = [];
+  let n = 0;
+  for (const doc of docs) {
+    n += 1;
+    if (doc.kind === "pdf") {
+      const file = resolveStoredPath(doc.file_path);
+      if (!file || doc.first_page == null) continue;
+      const pageTexts = extractPdfPageTexts(file);
+      pageTexts.forEach((text, i) => {
+        if (!forbiddenNames.some((name) => nameRegex(name, "i").test(text))) return;
+        const page = doc.first_page! + i;
+        withheldPages.add(page);
+        parts.push(
+          `--- Document ${n} (PDF), page ${page} of the submission, as text ---\n${scrubOutput(text.trim(), forbiddenNames).text}`
+        );
+      });
+      continue;
+    }
+    if (!doc.text.trim()) continue;
+    parts.push(
+      `--- Document ${n} (${doc.kind === "docx" ? "Word document" : doc.kind === "html" ? "web page" : "spreadsheet"}) ---\n${doc.text.trim()}`
+    );
+  }
+  let block = parts.join("\n\n");
+  if (block.length > MAX_DOCUMENT_CHARS) {
+    block = `${block.slice(0, MAX_DOCUMENT_CHARS)}\n[… the rest of the documents is not included]`;
+  }
+  return { block, withheldPages };
+}
+
+function documentsPromptSection(block: string, hasImages: boolean): string {
+  if (!block) return "";
+  return `
+
+THE STUDENT ALSO HANDED IN THESE TYPED DOCUMENTS${hasImages ? " (besides the page images)" : " (there are no page images: this is all of the work)"}.
+Transcribe the work in them the same way, under the question or section each part answers. For a
+spreadsheet, record what the student built: the values they entered and, for a calculated cell, its
+formula as written (e.g. "D3: =D2+B3-C3 (shows 13000)"). Do not correct anything.
+
+${block}`;
+}
+
 
 const PAGES_ROOT = path.join(process.cwd(), "data", "pages");
 
@@ -108,11 +170,15 @@ function buildPrompt(
   questions: QuestionRow[],
   scratchPages: number[],
   programme: Programme,
-  nameMasked: boolean
+  nameMasked: boolean,
+  /** "mathematics" for a mathematics class or one with no subject, as always. */
+  subjectNoun = "mathematics",
+  /** For a Diploma paper: the subject the header names. */
+  dpTitle = "Mathematics: Applications and Interpretation"
 ): string {
-  if (programme === "DP") return buildDpPrompt(pseudonym, questions, scratchPages, nameMasked);
+  if (programme === "DP") return buildDpPrompt(pseudonym, questions, scratchPages, nameMasked, dpTitle);
   const questionList = questions.map((q) => `- Question ${q.number}`).join("\n");
-  return `You are transcribing a scanned, handwritten MYP mathematics assessment for student ${pseudonym}.
+  return `You are transcribing a scanned, handwritten MYP ${subjectNoun} assessment for student ${pseudonym}.
 The pages are provided as images (read them with your Read tool).${nameMasked ? " Page 1's name area has been masked." : ""}
 
 Your ONLY job is to faithfully reconstruct what the student actually wrote, question by question.
@@ -172,7 +238,9 @@ function buildDpPrompt(
   pseudonym: string,
   questions: QuestionRow[],
   scratchPages: number[],
-  nameMasked: boolean
+  nameMasked: boolean,
+  /** The subject as the header names it; mathematics keeps the course name it always had. */
+  dpTitle = "Mathematics: Applications and Interpretation"
 ): string {
   const questionList = questions
     .map((q) => {
@@ -184,7 +252,7 @@ function buildDpPrompt(
       return `- Question ${q.number}${parts}`;
     })
     .join("\n");
-  return `You are transcribing a scanned, handwritten IB DP Mathematics: Applications and Interpretation assessment for student ${pseudonym}.
+  return `You are transcribing a scanned, handwritten IB DP ${dpTitle} assessment for student ${pseudonym}.
 The pages are provided as images (read them with your Read tool).${nameMasked ? " Page 1's name area has been masked." : ""}
 
 Your ONLY job is to faithfully reconstruct what the student actually wrote, question by question.
@@ -273,13 +341,24 @@ export async function transcribeSubmission(submissionId: number): Promise<Transc
   }
 
   const forbiddenNames = getForbiddenNames(student.class_id);
-  const imagePaths = resolvePageImages(submission, !assessment.no_name_mask);
+  const docs = listSubmissionDocuments(submission.id);
+  const documents = documentsForPrompt(docs, forbiddenNames);
+  // A project handed in only as Word files or spreadsheets has no page images.
+  const hasPages = (submission.page_count ?? 0) > 0;
+  if (!hasPages && !documents.block) {
+    throw new Error(`transcribe: submission ${submission.id} has no pages and no readable documents`);
+  }
+  const imagePaths = (hasPages ? resolvePageImages(submission, !assessment.no_name_mask) : []).filter(
+    (p) => !documents.withheldPages.has(Number(/page-(\d+)/.exec(path.basename(p))?.[1]))
+  );
   const nameMasked = imagePaths.some((p) => path.basename(p) === "page-1-masked.png");
   if (!nameMasked) {
     // Unmasked by the teacher's choice. Where the PDF carries text, check that choice:
     // a name from the class list on any page about to be sent stops the paper here.
     const sentPages = new Set(imagePaths.map((p) => Number(/page-(\d+)/.exec(path.basename(p))?.[1])));
-    const pdf = resolveStoredPath(submission.pdf_path);
+    // Added PDFs are checked page by page in documentsForPrompt; this is the paper's own PDF.
+    const ownPdf = submission.pdf_path?.toLowerCase().endsWith(".pdf") && !docs.some((d) => d.file_path === submission.pdf_path);
+    const pdf = ownPdf ? resolveStoredPath(submission.pdf_path) : null;
     const hits = (pdf ? rosterNamesInPdfText(pdf, forbiddenNames) : []).filter((h) => sentPages.has(h.page));
     if (hits.length > 0) {
       throw new Error(
@@ -291,7 +370,18 @@ export async function transcribeSubmission(submissionId: number): Promise<Transc
   }
   // Scratch pages are excluded from imagePaths above, so the prompt is told none are
   // present (there is no [scratch] work to transcribe from images we didn't send).
-  const prompt = buildPrompt(student.pseudonym, questions, [], assessment.programme, nameMasked);
+  const prompt =
+    buildPrompt(
+      student.pseudonym,
+      questions,
+      [],
+      assessment.programme,
+      nameMasked,
+      wordingFor(subjectKeyOf(assessment)).noun,
+      // Mathematics keeps the course name the prompt always had; another subject is named.
+      wordingFor(subjectKeyOf(assessment)).mathematics ? undefined : dpSubjectTitle(subjectKeyOf(assessment))
+    ) +
+    documentsPromptSection(documents.block, imagePaths.length > 0);
 
   const parsed = await runClaudeJson<TranscriptQuestion[]>({
     purpose: "transcribe",

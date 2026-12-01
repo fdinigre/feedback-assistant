@@ -1,11 +1,15 @@
 import "server-only";
 
-import { isFmTest, questionsForStudent } from "@/lib/assessment/course";
+import { isFmTest, isProject, questionsForStudent } from "@/lib/assessment/course";
+import { renderAudit } from "@/lib/project/spreadsheet-audit";
+import { componentTitle } from "@/lib/project/render";
+import { clientPromptBlock } from "@/lib/clients/clients";
 
 import {
   getAssessment,
   getClass,
   getLearningTarget,
+  getProjectWork,
   getStudent,
   getSubmission,
   listCriterionLevels,
@@ -23,15 +27,20 @@ import { LEVEL_BANDS } from "@/lib/assessment/bands";
 import { suggestLevel } from "@/lib/assessment/descriptor-band";
 import { getForbiddenNames, scrubOutput } from "@/lib/pipeline/guards";
 import { atlCommentRule, atlFocusJsonShape, parseAtlFocus } from "@/lib/atl/report-focus";
-import { cleanGemPrompt, GEM_PROMPT_JSON_FIELD, gemPromptRule } from "@/lib/report/gem-prompt";
+import { cleanGemPrompt, GEM_PROMPT_JSON_FIELD, practicePromptOn, practicePromptRule } from "@/lib/report/gem-prompt";
 import { runClaudeJson } from "@/lib/pipeline/run";
+import { renderResolvedTranscript } from "@/lib/pipeline/grade";
+import { isHandMark, isTeacherSetLevel } from "@/lib/marks-import/labels";
 import { NO_COMMENT_EXAMPLES } from "@/lib/style/examples";
 import { nextStepsRule } from "@/lib/report/next-steps";
+import { wordingFor } from "@/lib/profiles/marking";
+import { focusTargetsPromptBlock } from "@/lib/targets/prompt";
 import {
   composeWritingRules,
   reportFieldHints,
   reportStructureBlock,
 } from "@/lib/report/instructions";
+import { effectiveLevel, effectivePoints } from "@/lib/assessment/ai-default";
 
 export type ReportResult = { submissionId: number; hasDataCorrelation: boolean };
 
@@ -75,16 +84,24 @@ export async function generateReport(submissionId: number): Promise<ReportResult
   const questions = questionsForStudent(listQuestions(assessment.id), student);
   const questionById = new Map(questions.map((q) => [q.id, q] as const));
   const gradings = listGradings(submission.id);
-  if (gradings.length === 0) {
+  // A project has no marked questions: its evidence is the criterion levels and the
+  // reader's checks, below.
+  const project = isProject(assessment);
+  const projectWork = project ? getProjectWork(submission.id) : undefined;
+  if (gradings.length === 0 && !project) {
     throw new Error(`report: submission ${submissionId} has no gradings — grade first`);
   }
   const levels = listCriterionLevels(submission.id);
+  if (project && levels.length === 0) {
+    throw new Error(`report: submission ${submissionId} has no criterion levels — grade first`);
+  }
   const descriptors = listRubricDescriptors(assessment.id);
   const checkByDescriptorId = new Map(
     listDescriptorChecks(submission.id).map((c) => [c.descriptor_id, c])
   );
   const transcripts = listTranscripts(submission.id);
   const blankByQuestionId = new Map(transcripts.map((t) => [t.question_id, t.content.blank]));
+  const transcriptByQuestionId = new Map(transcripts.map((t) => [t.question_id, t.content]));
 
   const externalRows = listExternalData(student.id);
   // Data Correlation is driven by MAP/CAT4 only — the warning on the roster
@@ -100,16 +117,27 @@ export async function generateReport(submissionId: number): Promise<ReportResult
   const forbiddenNames = getForbiddenNames(student.class_id);
 
   // Per-question evidence block, tagged with learning target and blank status.
-  const perQuestion = gradings
+  const perQuestion = project
+    ? `${clientPromptBlock(student.id)}${renderProjectEvidence(projectWork)}`
+    : gradings
     .map((g) => {
       const q = questionById.get(g.question_id);
       if (!q) return null;
       const lt = q.learning_target_id ? getLearningTarget(q.learning_target_id) : undefined;
       const blank = blankByQuestionId.get(g.question_id) ? " [BLANK — no work shown]" : "";
-      // Default to the conservative pass when the teacher hasn't overridden: a
-      // blind benchmark showed it matches her marking more often than the proposed pass.
-      const pts = g.content.finalPoints ?? g.content.conservativePoints;
-      return `- Q${q.number} (${pts}/${q.max_points})${lt ? ` [target: ${lt.name}]` : ""}${blank}: ${g.content.evidence}`;
+      // Default to the proposed pass when the teacher hasn't overridden (see ai-default.ts).
+      const pts = effectivePoints(g.content);
+      // Marked by the teacher by hand: there is no written justification, so the
+      // student's own work stands in for it. Papers the app marked are unchanged.
+      const handWork = isHandMark(g.content.evidence) ? transcriptByQuestionId.get(g.question_id) : undefined;
+      const evidence = isHandMark(g.content.evidence)
+        ? `the teacher marked this by hand and wrote no justification. ${
+            handWork
+              ? `Judge what went well or wrong from the student's work below, consistent with the teacher's mark; never re-mark it.\n${renderResolvedTranscript(handWork)}`
+              : "No transcript of the work is on file: say nothing specific about this question beyond its mark."
+          }`
+        : g.content.evidence;
+      return `- Q${q.number} (${pts}/${q.max_points})${lt ? ` [target: ${lt.name}]` : ""}${blank}: ${evidence}`;
     })
     .filter((x): x is string => x !== null)
     .join("\n");
@@ -118,7 +146,7 @@ export async function generateReport(submissionId: number): Promise<ReportResult
   const pointsOnly = isFmTest(assessment);
   const cls = assessment.class_id !== null ? getClass(assessment.class_id) : undefined;
   const total = gradings.reduce(
-    (sum, g) => sum + (g.content.finalPoints ?? g.content.conservativePoints),
+    (sum, g) => sum + effectivePoints(g.content),
     0
   );
   const maxTotal = questions.reduce((sum, q) => sum + q.max_points, 0);
@@ -132,10 +160,11 @@ export async function generateReport(submissionId: number): Promise<ReportResult
     : levels
     .map((l) => {
       // The teacher's final level (when set) is the authoritative grade — lead with it.
-      const finalNote =
-        l.level_final != null
+      const finalNote = isTeacherSetLevel(l.evidence) && l.level_final != null
+        ? `TEACHER-FINAL level ${l.level_final} (set by the teacher; the AI did not judge this criterion)`
+        : l.level_final != null
           ? `TEACHER-FINAL level ${l.level_final} (AI suggested ${l.level_proposed}, conservative ${l.level_conservative})`
-          : `level ${l.level_conservative} (AI suggestion; proposed ${l.level_proposed}, conservative ${l.level_conservative} — no teacher override yet)`;
+          : `level ${effectiveLevel(l, assessment)} (AI suggestion; proposed ${l.level_proposed}, conservative ${l.level_conservative} — no teacher override yet)`;
       return `- Criterion ${l.criterion}: ${finalNote}. Evidence: ${l.evidence}${renderDescriptorBreakdown(
         l.criterion,
         descriptors,
@@ -173,9 +202,13 @@ export async function generateReport(submissionId: number): Promise<ReportResult
     structure,
     pointsOnly,
     hasDescriptors,
+    project,
     courseName: `Grade ${assessment.grade}${cls?.course ? ` ${cls.course}` : ""}`,
+    subjectKey: cls?.subject ?? null,
+    practicePrompt: practicePromptOn(cls),
     instructionsText: assessment.report_instructions,
     instructionsMode: assessment.report_instructions_mode,
+    focusBlock: focusTargetsPromptBlock(student.id, student.pseudonym),
   });
 
   const parsed = await runClaudeJson<ReportSections>({
@@ -194,12 +227,39 @@ export async function generateReport(submissionId: number): Promise<ReportResult
     feedbackComment: scrubOutput(String(parsed.feedbackComment ?? ""), forbiddenNames).text,
     toddleReport: scrubOutput(String(parsed.toddleReport ?? ""), forbiddenNames).text,
     // Scrubbed first: a name the guard catches becomes {{NAME}}, which the clean then drops.
-    gemPrompt: cleanGemPrompt(scrubOutput(String(parsed.gemPrompt ?? ""), forbiddenNames).text),
+    gemPrompt: practicePromptOn(cls)
+      ? cleanGemPrompt(scrubOutput(String(parsed.gemPrompt ?? ""), forbiddenNames).text)
+      : undefined,
     atlFocus: parseAtlFocus(parsed.atlFocus, forbiddenNames),
   };
 
   upsertReport({ submission_id: submission.id, sections, status: "draft" });
   return { submissionId: submission.id, hasDataCorrelation: hasExternalData };
+}
+
+/**
+ * What stands in for per-question evidence on a project: the files handed in, the
+ * Criterion A reader's findings and the spreadsheet audit. The levels' own
+ * evidence and descriptor ticks follow in the criterion block as for any task.
+ */
+function renderProjectEvidence(work: ReturnType<typeof getProjectWork>): string {
+  if (!work) return "(the files were not read)";
+  const files = work.reading.components.map((c) => `- ${componentTitle(c)}`).join("\n");
+  const checks = work.checks;
+  const findings =
+    checks && checks.mathFindings.length > 0
+      ? checks.mathFindings.map((f) => `- [${f.severity}] ${f.where}: ${f.issue}`).join("\n")
+      : "- none found";
+  return `Files handed in:
+${files}
+
+Mathematics check (Criterion A reader, from the student's own inputs — there is no answer key):
+${checks?.mathSummary ?? "(not run)"}
+Findings:
+${findings}
+
+Spreadsheet audit:
+${renderAudit(checks?.audit ?? null) || "(not run)"}`;
 }
 
 function scrubText(value: string | null, forbidden: string[]): string | null {
@@ -261,14 +321,14 @@ function renderDescriptorBreakdown(
  * What a points test is for. The Financial Math course has a year-long frame
  * the feedback should point at; any other course gets the plain version.
  */
-function pointsTestContext(courseName: string): string {
+function pointsTestContext(courseName: string, subjectNoun = "mathematics"): string {
   if (/financ/i.test(courseName)) {
     return `THIS IS A FORMATIVE TEST in a ${courseName} course: the score is points out of a total, for
 feedback, not a grade. The student is a financial advisor to a fictional client all year; skills such as the
 linear cashflow model (y = mx + b), APR vs APY, compound interest and the GDC finance solver feed their next
 client deliverable. Frame areas and next steps as what to secure before that work.`;
   }
-  return `THIS IS A FORMATIVE TEST in ${courseName} mathematics: the score is points out of a total, for feedback,
+  return `THIS IS A FORMATIVE TEST in ${courseName} ${subjectNoun}: the score is points out of a total, for feedback,
 not a grade. Frame areas and next steps as what to secure before the next assessment on these skills.`;
 }
 
@@ -284,13 +344,23 @@ function buildReportPrompt(args: {
   structure: string;
   pointsOnly: boolean;
   hasDescriptors: boolean;
+  /** A project: files judged on the criteria, with the course's per-criterion feedback rule. */
+  project: boolean;
   /** "Grade 12 Financial Math", "Grade 9": what the test is for, in the teacher's words. */
   courseName: string;
   /** The teacher's own instructions for this assessment, and whether they add to or replace the standard rules. */
   instructionsText: string | null;
   instructionsMode: "add" | "replace";
+  /** The student's prior-knowledge focus targets, or "" when there are none. */
+  focusBlock: string;
+  /** The class's subject; unset = mathematics, worded as always. */
+  subjectKey?: string | null;
+  /** Whether the class wants the "Ask AI for practice" prompt (rule 7 and its JSON field). */
+  practicePrompt?: boolean;
 }): string {
+  const w = wordingFor(args.subjectKey);
   const {
+    focusBlock,
     pseudonym,
     assessmentTitle,
     perQuestion,
@@ -302,6 +372,7 @@ function buildReportPrompt(args: {
     structure,
     pointsOnly,
     hasDescriptors,
+    project,
     courseName,
     instructionsText,
     instructionsMode,
@@ -309,7 +380,7 @@ function buildReportPrompt(args: {
   // How the student introduces themselves to their maths gem.
   const gemStudentLabel = /financ/i.test(courseName)
     ? `a ${courseName} student`
-    : `a ${courseName} MYP maths student`;
+    : `a ${courseName} MYP ${w.short} student`;
   const instructions = { text: instructionsText, mode: instructionsMode };
   const fieldHints = reportFieldHints(instructions);
   const standardRules = `WRITING RULES:
@@ -342,13 +413,24 @@ ${
 `
       : ""
   }
-5. Feedback Comment: a SINGLE paragraph of roughly 70-90 words addressing the student as {{NAME}} using "you".
+5. Feedback Comment: ${
+    project
+      ? `FEEDBACK FOR A PROJECT — criterion-specific: one short paragraph PER CRITERION assessed,
+   in criterion order, each starting "Criterion X (level N):" and then 1-2 sentences that (a) name what the work
+   does at its current level and (b) say what would reach the NEXT level — taken from "Still needed for the <band>
+   band" where the criterion block lists it, in plain student language. Keep it tied to this student's own work:
+   where the task gives them their own context (a client, a case, a dataset), refer to it as the work does (a
+   fictional client's name may be used), and refer to the documents by what they are ("your memo", "your
+   spreadsheet", "your report"), never as "Document 2". Where the teacher's report instructions set a different
+   feedback rule, follow hers. Address the student as {{NAME}} and use "you". About 40-60 words per criterion.`
+      : `a SINGLE paragraph of roughly 70-90 words addressing the student as {{NAME}} using "you".
    Structure: a specific strength with evidence -> the specific errors that limited the score -> one actionable next
    step ${
      pointsOnly
        ? "tied to the skill the next unit deliverable needs (never mention levels or bands)"
        : 'tied to level-band language (e.g. "to move into the Level 7-8 bracket...")'
-   }. Encouraging without inflating.
+   }. Encouraging without inflating.`
+  }
    Where the criterion block above lists "Still needed for the <band> band", that IS the next step — say it in
    plain student language, not rubric wording ("show that your rule still works for a figure you have not drawn",
    not "verify the validity of these general rules").
@@ -393,7 +475,7 @@ Everything must be grounded in the graded evidence below. Do NOT invent facts, s
 CRITICAL — PRIVACY: Never write the student's real name. In the feedbackComment, address the student using the
 literal token {{NAME}} (the tool re-injects the real name locally). Use "you" throughout the comment.
 
-${reportStructureBlock(structure, instructions)}PER-QUESTION GRADING EVIDENCE:
+${reportStructureBlock(structure, instructions)}${project ? "THE WORK AND THE CHECKS RUN ON IT" : "PER-QUESTION GRADING EVIDENCE"}:
 ${perQuestion}
 
 ${pointsOnly ? "SCORE" : "CRITERION LEVELS"}:
@@ -401,7 +483,7 @@ ${levelBlock}
 ${
     pointsOnly
       ? `
-${pointsTestContext(courseName)}
+${pointsTestContext(courseName, w.noun)}
 `
       : ""
   }
@@ -413,10 +495,9 @@ ${referenceBlock}
 This reference block is trajectory context only (e.g. compare the current criterion A level with last year's
 criterion grade, or note an ATL pattern relevant to the areas for improvement / actionable steps). It is NOT part
 of the Data Correlation section. If it says "(none on file)", do not invent prior grades or ATL values.
-
+${focusBlock}
 ${writingRules}
-${gemPromptRule(gemStudentLabel)}
-
+${args.practicePrompt === false ? "" : `${practicePromptRule(gemStudentLabel, w.mathematics)}\n`}
 Return ONLY strict JSON, exactly this shape:
 {
   "dataCorrelation": <string or null>,
@@ -425,8 +506,7 @@ Return ONLY strict JSON, exactly this shape:
   "actionableSteps": [ "<string>" ],
   "feedbackComment": "${fieldHints.feedbackComment}",
   "toddleReport": "${fieldHints.toddleReport}",
-  ${GEM_PROMPT_JSON_FIELD}
-  ${atlFocusJsonShape()}
+  ${args.practicePrompt === false ? "" : `${GEM_PROMPT_JSON_FIELD}\n  `}${atlFocusJsonShape()}
 }
 No prose, no code fences.`;
 }

@@ -3,16 +3,22 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { revalidatePath } from "next/cache";
+import { redirect } from "next/navigation";
+import { clearPreview, previewOn, setPreview } from "@/lib/db/preview";
+import { getDb } from "@/lib/db";
+import { listPaperJobs } from "@/lib/runs/registry";
+import { activeAssessmentRuns } from "@/lib/runs/class-run";
 import {
   deleteStyleExample,
   getAiRequest,
   insertStyleExample,
   listStyleExamples,
   setAppSetting,
+  HIDE_NAMES_SETTING,
 } from "@/lib/db/queries";
 import { getForbiddenNames, scrubOutput } from "@/lib/pipeline/guards";
 import { EFFORT_SETTING_KEY, parseEffort, type EffortKind } from "@/lib/ai/effort";
-import { AI_PROVIDER_SETTING, parseAiProvider } from "@/lib/ai/provider";
+import { AI_PROVIDER_SETTING, aiProvider, parseAiProvider, type AiProvider } from "@/lib/ai/provider";
 import { claudeAccountStatus } from "@/lib/ai/claude";
 import { geminiAccountStatus, type AccountStatus } from "@/lib/ai/gemini";
 
@@ -111,4 +117,54 @@ export async function saveAiProviderAction(value: string): Promise<{ error: stri
 export async function aiAccountsAction(): Promise<{ gemini: AccountStatus; claude: AccountStatus }> {
   const [gemini, claude] = await Promise.all([geminiAccountStatus(), claudeAccountStatus()]);
   return { gemini, claude };
+}
+
+/**
+ * The sign-in of the AI this copy is set to mark with, and only that one — the
+ * home page asks so a broken sign-in is seen before a class is run, not half-way
+ * through it. Sends no prompt.
+ */
+export async function currentAiStatusAction(): Promise<{ provider: AiProvider; status: AccountStatus }> {
+  const provider = aiProvider();
+  const status = provider === "gemini" ? await geminiAccountStatus() : await claudeAccountStatus();
+  return { provider, status };
+}
+
+
+// Names hidden on screen
+// ---------------------------------------------------------------------------
+
+/** Shows student codes in place of names on screen (or names again). Exports and the AI name checks are not affected. */
+export async function setHideNamesAction(hide: boolean): Promise<void> {
+  setAppSetting(HIDE_NAMES_SETTING, hide ? "on" : "off");
+  revalidatePath("/", "layout");
+}
+
+// ---------------------------------------------------------------------------
+// Preview as a new teacher — an empty second database, the real one untouched.
+// ---------------------------------------------------------------------------
+
+export type PreviewState = { error: string | null; done?: string };
+
+function busy(): boolean {
+  return listPaperJobs().length > 0 || activeAssessmentRuns().length > 0;
+}
+
+/** Switches the preview on or off. Not while marking or a report is running: it would carry on in the other database. */
+export async function setPreviewAction(on: boolean, _prev: PreviewState): Promise<PreviewState> {
+  if (previewOn() === on) return { error: null };
+  if (busy()) return { error: "Something is still running (see the bar at the top). Switch once it has finished." };
+  setPreview(on);
+  getDb(); // closes the one database and opens the other
+  revalidatePath("/", "layout");
+  redirect(on ? "/" : "/settings#preview");
+}
+
+/** Throws away everything made in the preview, so the next one starts empty again. */
+export async function clearPreviewAction(_prev: PreviewState): Promise<PreviewState> {
+  if (previewOn()) return { error: "Go back to your own data first." };
+  getDb(); // make sure the preview database is closed
+  const removed = clearPreview();
+  revalidatePath("/settings");
+  return { error: null, done: removed > 0 ? "Preview emptied. The next one starts from nothing." : "The preview was already empty." };
 }

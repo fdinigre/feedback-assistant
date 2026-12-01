@@ -1,3 +1,4 @@
+import { SubmitButton } from "@/app/_components/SubmitButton";
 import { saveTopicAction } from "../../actions";
 
 export function TopicForm({ studentId, topic }: { studentId: number; topic: string | null }) {
@@ -12,12 +13,9 @@ export function TopicForm({ studentId, topic }: { studentId: number; topic: stri
           className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
         />
       </div>
-      <button
-        type="submit"
-        className="rounded-md bg-slate-900 px-3 py-2 text-sm font-medium text-white hover:bg-slate-700"
-      >
+      <SubmitButton pendingLabel="Working…" className="rounded-md bg-slate-900 px-3 py-2 text-sm font-medium text-white hover:bg-slate-700">
         Save topic
-      </button>
+      </SubmitButton>
     </form>
   );
 }

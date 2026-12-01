@@ -10,8 +10,9 @@ import {
 import { isFmTest } from "@/lib/assessment/course";
 import { formatTestScore, testScore } from "@/lib/assessment/test-score";
 import { firstNameOf, injectName } from "@/lib/render/names";
-import { withGemPrompt } from "@/lib/report/gem-prompt";
+import { PRACTICE_PROMPT_HEADING } from "@/lib/report/gem-prompt";
 import type { AssessmentRow } from "@/lib/types";
+import { effectiveLevel } from "@/lib/assessment/ai-default";
 
 /**
  * One document holding every student's Toddle comment and their criterion
@@ -126,6 +127,8 @@ export type ToddleEntry = {
   comment: string;
   /** Levels, DP grade or score, as HTML; empty when there is none. */
   gradeLine: string;
+  /** The "Ask AI for practice" prompt, kept apart from the comment; empty when there is none. */
+  practicePrompt: string;
 };
 
 /**
@@ -170,12 +173,9 @@ export function collectToddleComments(assessment: AssessmentRow): { entries: Tod
     // back in here, on this machine, at render time. The student reads this one
     // themselves, so it uses their first name only — passing the first name as
     // the full name makes every {{NAME}}, {{FIRSTNAME}} and pseudonym resolve
-    // to it. The gem prompt rides at the end, untouched — it goes to Gemini and
-    // carries no name — so "Copy comment" takes it into Toddle too.
-    const withName = withGemPrompt(
-      student ? injectName(comment, student.name, student.pseudonym) : comment,
-      gemPrompt
-    );
+    // to it. The practice prompt is kept apart, untouched: it goes to the student's
+    // AI helper, not into Toddle, and carries no name.
+    const withName = student ? injectName(comment, student.name, student.pseudonym) : comment;
 
     let gradeLine = "";
     if (isDp) {
@@ -192,12 +192,12 @@ export function collectToddleComments(assessment: AssessmentRow): { entries: Tod
         gradeLine = levels
           .slice()
           .sort((a, b) => a.criterion.localeCompare(b.criterion))
-          .map((l) => `${l.criterion}: ${l.level_final ?? l.level_conservative}`)
+          .map((l) => `${l.criterion}: ${effectiveLevel(l, assessment)}`)
           .join(" &nbsp;·&nbsp; ");
       }
     }
 
-    entries.push({ name, comment: withName, gradeLine });
+    entries.push({ name, comment: withName, gradeLine, practicePrompt: gemPrompt });
   }
 
   return { entries, missing };
@@ -208,14 +208,25 @@ export function buildToddleDocument(assessment: AssessmentRow): ToddleDocResult 
   const { entries, missing } = collectToddleComments(assessment);
   const studentCount = entries.length;
   const sections = entries.map(
-    ({ name, comment, gradeLine }) => `
+    ({ name, comment, gradeLine, practicePrompt }) => `
     <section class="student">
       <div class="head">
         <h2>${escapeHtml(name)}</h2>
         ${gradeLine ? `<p class="levels">${gradeLine}</p>` : ""}
         <button class="copy" type="button">Copy comment</button>
       </div>
-      <div class="comment">${commentToHtml(comment)}</div>
+      <div class="comment">${commentToHtml(comment)}</div>${
+        practicePrompt
+          ? `
+      <div class="practice-block">
+        <div class="head">
+          <p class="practice-title">${escapeHtml(PRACTICE_PROMPT_HEADING)}</p>
+          <button class="copy" type="button" data-target="practice">Copy practice prompt</button>
+        </div>
+        <div class="practice">${commentToHtml(practicePrompt)}</div>
+      </div>`
+          : ""
+      }
     </section>`
   );
 
@@ -241,6 +252,10 @@ export function buildToddleDocument(assessment: AssessmentRow): ToddleDocResult 
           border: 1px solid #cbd5e1; border-radius: 6px; background: #fff; cursor: pointer; }
   .copy:hover { background: #f1f5f9; }
   .comment { margin-top: 10px; }
+  .practice-block { margin-top: 16px; padding-top: 10px; border-top: 1px dashed #cbd5e1; }
+  .practice-title { margin: 0; font-weight: 600; font-size: 13px; color: #334155; }
+  .practice { margin-top: 8px; }
+  .practice p { margin: 0 0 10px; }
   .comment p { margin: 0 0 10px; }
   .comment .bullets { margin: 0 0 6px; }
   /* Section headings ("What to work on:") carry the gap between sections. */
@@ -274,7 +289,10 @@ ${
 // reliably carries formatting from a page opened off the local disk.
 document.querySelectorAll(".copy").forEach(function (button) {
   button.addEventListener("click", function () {
-    var comment = button.closest(".student").querySelector(".comment");
+    var label = button.textContent;
+    var comment = button.dataset.target === "practice"
+      ? button.closest(".practice-block").querySelector(".practice")
+      : button.closest(".student").querySelector(".comment");
     var range = document.createRange();
     range.selectNodeContents(comment);
     var selection = window.getSelection();
@@ -285,7 +303,7 @@ document.querySelectorAll(".copy").forEach(function (button) {
     selection.removeAllRanges();
     button.textContent = ok ? "Copied" : "Select and copy";
     if (!ok) { selection.addRange(range); }
-    setTimeout(function () { button.textContent = "Copy comment"; }, 1800);
+    setTimeout(function () { button.textContent = label; }, 1800);
   });
 });
 </script>

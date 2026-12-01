@@ -3,12 +3,12 @@ import "server-only";
 import {
   deleteSheetMark,
   getMarksSheet,
-  getStudent,
   listQuestions,
   listSheetMarksForAssessment,
   listSubmissions,
   upsertMarksSheet,
   upsertSheetMark,
+  getStudentShown,
 } from "@/lib/db/queries";
 import { questionsForStudent } from "@/lib/assessment/course";
 import type { AssessmentRow, QuestionRow } from "@/lib/types";
@@ -78,7 +78,7 @@ export function buildTypedMarksGrid(assessment: AssessmentRow): TypedGrid {
   const rows: TypedRow[] = [];
   for (const submission of listSubmissions(assessment.id)) {
     if (submission.student_id === null || submission.status === "absent") continue;
-    const student = getStudent(submission.student_id);
+    const student = getStudentShown(submission.student_id);
     if (!student) continue;
     const cells: Record<string, TypedCell> = {};
     for (const col of columns) {
@@ -96,14 +96,23 @@ export function buildTypedMarksGrid(assessment: AssessmentRow): TypedGrid {
   return { columns, rows };
 }
 
-export type SaveTypedResult = { error: string | null; saved: number; differing: number; settled: number; touched: number[] };
+export type SaveTypedResult = {
+  error: string | null;
+  saved: number;
+  /** Typed marks that are not what the app has now, including the ones below. */
+  differing: number;
+  /** Of those, marks on questions the app has not marked: the teacher's is the only marking. */
+  unmarked: number;
+  settled: number;
+  touched: number[];
+};
 
 /**
  * Stores the marks typed in. Each is checked against the paper and the question's
  * maximum before anything is written. An empty cell (value null) removes her mark.
  */
 export function saveTypedMarks(assessment: AssessmentRow, marks: TypedMark[]): SaveTypedResult {
-  const fail = (error: string): SaveTypedResult => ({ error, saved: 0, differing: 0, settled: 0, touched: [] });
+  const fail = (error: string): SaveTypedResult => ({ error, saved: 0, differing: 0, unmarked: 0, settled: 0, touched: [] });
   const grid = buildTypedMarksGrid(assessment);
   const column = new Map(grid.columns.map((c) => [c.key, c]));
   const row = new Map(grid.rows.map((r) => [r.submissionId, r]));
@@ -121,6 +130,7 @@ export function saveTypedMarks(assessment: AssessmentRow, marks: TypedMark[]): S
   const questionById = new Map(listQuestions(assessment.id).map((q) => [q.id, q]));
   let saved = 0;
   let differing = 0;
+  let unmarked = 0;
   for (const m of marks) {
     const question = questionById.get(m.questionId)!;
     if (m.value === null) {
@@ -134,6 +144,7 @@ export function saveTypedMarks(assessment: AssessmentRow, marks: TypedMark[]): S
       deleteSheetMark(m.submissionId, m.questionId, m.part);
     } else {
       differing++;
+      if (current === null) unmarked++;
       upsertSheetMark({
         submission_id: m.submissionId,
         question_id: m.questionId,
@@ -170,5 +181,5 @@ export function saveTypedMarks(assessment: AssessmentRow, marks: TypedMark[]): S
     const typed = marks.filter((m) => m.submissionId === submissionId && m.value !== null);
     if (sat.length > 0 && typed.length === sat.length && settleIfSheetAgrees(assessment.id, submissionId, true)) settled++;
   }
-  return { error: null, saved, differing, settled, touched };
+  return { error: null, saved, differing, unmarked, settled, touched };
 }

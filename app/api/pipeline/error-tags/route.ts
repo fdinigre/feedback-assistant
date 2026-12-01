@@ -1,7 +1,6 @@
 import { NextResponse } from "next/server";
-import { classifyErrors } from "@/lib/errors/classify";
-import { getSubmission, hasErrorTags, hasSkillTags } from "@/lib/db/queries";
-import { refreshSkillTargetsInBackground } from "@/lib/students/skillTargets";
+import { AlreadyRunningError } from "@/lib/runs/registry";
+import { runStageForPaper } from "@/lib/runs/stage-jobs";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -23,13 +22,12 @@ export async function POST(request: Request) {
   // A paper sorted for mistake kinds before core skills existed only needs the
   // skills: its mistake counts have already been read, and re-running them would
   // shuffle them for nothing. Anything else is a full sort, including a re-run.
-  const skillsOnly = hasErrorTags(submissionId) && !hasSkillTags(submissionId);
   try {
-    const result = await classifyErrors(submissionId, { skillsOnly });
-    // New mistakes identified: add or update that student's learning targets.
-    refreshSkillTargetsInBackground(getSubmission(submissionId)?.student_id);
-    return NextResponse.json(result);
+    return NextResponse.json(await runStageForPaper("errorTags", submissionId));
   } catch (err) {
+    if (err instanceof AlreadyRunningError) {
+      return NextResponse.json({ error: err.message, alreadyRunning: true }, { status: 423 });
+    }
     return NextResponse.json({ error: (err as Error).message }, { status: 500 });
   }
 }

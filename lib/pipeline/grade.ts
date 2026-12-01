@@ -2,6 +2,14 @@ import "server-only";
 
 import { questionsForStudent } from "@/lib/assessment/course";
 import { usesLevelThresholds } from "@/lib/assessment/bands";
+import { subjectKeyOf } from "@/lib/profiles/assessment-subject";
+import {
+  communicationInPointsMarking,
+  criteriaJudgedOnRubric,
+  criterionLabel,
+  wordingFor,
+  type SubjectWording,
+} from "@/lib/profiles/marking";
 
 import {
   getAssessment,
@@ -17,6 +25,7 @@ import {
   listGradings,
   listTranscripts,
   listWorkedSolutions,
+  solutionIsExemplar,
   updateSubmission,
   upsertCriterionLevel,
   upsertGrading,
@@ -133,6 +142,7 @@ export function renderResolvedTranscript(tq: TranscriptQuestion): string {
 }
 
 import { computeLevel } from "@/lib/assessment/levels";
+import { effectivePoints } from "@/lib/assessment/ai-default";
 export { computeLevel };
 
 export async function gradeSubmission(submissionId: number): Promise<GradeResult> {
@@ -171,6 +181,8 @@ export async function gradeSubmission(submissionId: number): Promise<GradeResult
   if (unresolved.length > 0) throw new UnresolvedFlagsError(unresolved);
 
   const forbiddenNames = getForbiddenNames(student.class_id);
+  // The teacher's choice in setup: her solution is the key (as always), or one good answer.
+  const exemplar = solutionIsExemplar(assessment.id);
   const workedSolutions = listWorkedSolutions(assessment.id);
   const solutionNotes = workedSolutions
     .filter((w) => w.question_id == null)
@@ -190,7 +202,12 @@ export async function gradeSubmission(submissionId: number): Promise<GradeResult
   }
 
   const criteria = assessment.criteria;
-  const hasRubricCriteria = criteria.some((c) => c === "B" || c === "D");
+  // The class's subject decides the wording and which criteria are judged on a
+  // rubric. Mathematics (or no subject set): B and D, exactly as before.
+  const subjectKey = subjectKeyOf(assessment);
+  const wording = wordingFor(subjectKey);
+  const rubricCriteria = criteriaJudgedOnRubric(assessment, subjectKey);
+  const hasRubricCriteria = rubricCriteria.length > 0;
   // Everything the task came with — task sheet, template, checklist, exemplar — read
   // by every pass, so the points, the C judgement and the B/D level all see the same task.
   const taskDocuments = taskDocumentsForGrading(assessment.id);
@@ -203,7 +220,7 @@ export async function gradeSubmission(submissionId: number): Promise<GradeResult
 
   // ===================== PASS 1 — evidence-anchored grading =====================
   // Criterion C (Communication) is judged inside this same call (no extra CLI round-trip).
-  const wantsCommunication = criteria.includes("C" as Criterion);
+  const wantsCommunication = communicationInPointsMarking(assessment, subjectKey);
   // Keep the folded Criterion C judgment grounded in the teacher's own C rubric.
   const communicationRubric = wantsCommunication
     ? getRubric(assessment.id, "C")?.content ?? null
@@ -223,8 +240,11 @@ export async function gradeSubmission(submissionId: number): Promise<GradeResult
       items,
       perQuestionSolution,
       wholeNotes,
-      rubricText: hasRubricCriteria ? collectRubrics(assessment.id, criteria) : "",
+      rubricText: hasRubricCriteria ? collectRubrics(assessment.id, rubricCriteria) : "",
       taskDocuments,
+      exemplar,
+      wording,
+      rubricCriteria,
       wantsCommunication,
       communicationRubric,
       communicationDescriptors,
@@ -247,7 +267,9 @@ export async function gradeSubmission(submissionId: number): Promise<GradeResult
       perQuestionSolution,
       wholeNotes,
       taskDocuments,
+      wording,
       pass1,
+      exemplar,
     }),
   });
   const pass2ByNumber = new Map(pass2.map((p) => [String(p.questionNumber).trim(), p]));
@@ -264,6 +286,9 @@ export async function gradeSubmission(submissionId: number): Promise<GradeResult
   let conservativeSum = 0;
   const proposedByBand = new Map<string, number>();
   const conservativeByBand = new Map<string, number>();
+  // Questions the conservative pass marked down, so the Criterion A evidence can say
+  // exactly where the two levels part ways.
+  const loweredByConservative: string[] = [];
   for (const { q } of items) {
     const num = q.number.trim();
     const p1 = pass1ByNumber.get(num);
@@ -303,6 +328,7 @@ export async function gradeSubmission(submissionId: number): Promise<GradeResult
     }
     proposedByBand.set(q.level_band, (proposedByBand.get(q.level_band) ?? 0) + proposed);
     conservativeByBand.set(q.level_band, (conservativeByBand.get(q.level_band) ?? 0) + conservative);
+    if (conservative < proposed) loweredByConservative.push(`Q${q.number} ${proposed}->${conservative}`);
   }
 
   // ---- Criterion levels ----
@@ -318,14 +344,24 @@ export async function gradeSubmission(submissionId: number): Promise<GradeResult
   let aLevelForAnchor: number | null = null;
 
   for (const criterion of criteria) {
-    if (criterion === "A") {
+    if (criterion === "A" && usesLevelThresholds(assessment)) {
       const proposedLevel = computeLevel(proposedByBand, thresholds);
       const conservativeLevel = computeLevel(conservativeByBand, thresholds);
-      const bandBreakdown = [...proposedByBand.entries()]
-        .sort()
-        .map(([band, pts]) => `${band}: ${pts}`)
-        .join(", ");
-      const evidence = `Criterion A from per-band boundaries (points by band: ${bandBreakdown}; total ${proposedSum}) -> level ${proposedLevel} (conservative -> ${conservativeLevel}).`;
+      const breakdownOf = (byBand: Map<string, number>) =>
+        [...byBand.entries()]
+          .sort()
+          .map(([band, pts]) => `${band}: ${pts}`)
+          .join(", ");
+      let evidence = `Criterion A from per-band boundaries. Proposed marks (points by band: ${breakdownOf(proposedByBand)}; total ${proposedSum}) -> level ${proposedLevel}.`;
+      if (conservativeSum !== proposedSum || conservativeLevel !== proposedLevel) {
+        evidence +=
+          `\nConservative marks (points by band: ${breakdownOf(conservativeByBand)}; total ${conservativeSum}) -> level ${conservativeLevel}.` +
+          (loweredByConservative.length > 0
+            ? `\nThe conservative pass lowered: ${loweredByConservative.join(", ")}.`
+            : "");
+      } else {
+        evidence += ` Both passes agree.`;
+      }
       upsertCriterionLevel({
         submission_id: submission.id,
         criterion,
@@ -381,7 +417,9 @@ export async function gradeSubmission(submissionId: number): Promise<GradeResult
         items,
         pass1,
         taskDocuments,
-        aLevelAnchor: criterion === "C" ? aLevelForAnchor : null,
+        subjectKey,
+        // The "C lands near A" rule is the mathematics teacher's; other subjects' C is its own criterion.
+        aLevelAnchor: criterion === "C" && wording.mathematics ? aLevelForAnchor : null,
         priorFinal: priorFinalLevel.get(criterion) ?? null,
         forbiddenNames,
       });
@@ -407,6 +445,7 @@ async function judgeLevelInOwnCall(args: {
   items: { q: QuestionRow; tq: TranscriptQuestion }[];
   pass1: Pass1Item[];
   taskDocuments: string;
+  subjectKey: string | null;
   aLevelAnchor: number | null;
   priorFinal: number | null;
   forbiddenNames: string[];
@@ -425,6 +464,7 @@ async function judgeLevelInOwnCall(args: {
       items: args.items,
       pass1: args.pass1,
       taskDocuments: args.taskDocuments,
+      subjectKey: args.subjectKey,
       aLevelAnchor: args.aLevelAnchor,
     }),
   });
@@ -467,7 +507,9 @@ export async function gradeCriterionLevel(
   if (!student) throw new Error(`grade: student ${submission.student_id} not found`);
   const assessment = getAssessment(submission.assessment_id);
   if (!assessment) throw new Error(`grade: assessment ${submission.assessment_id} not found`);
-  if (criterion === "A") throw new Error("Criterion A comes from the marks — grade the paper again to work it out.");
+  if (criterion === "A" && usesLevelThresholds(assessment)) {
+    throw new Error("Criterion A comes from the marks — grade the paper again to work it out.");
+  }
   if (!assessment.criteria.includes(criterion)) {
     throw new Error(`This assessment does not assess Criterion ${criterion}.`);
   }
@@ -493,7 +535,7 @@ export async function gradeCriterionLevel(
     return [
       {
         questionNumber: q.number,
-        proposedPoints: content.finalPoints ?? content.conservativePoints,
+        proposedPoints: effectivePoints(content),
         evidence: content.evidence,
         followThrough: content.followThrough,
       },
@@ -509,7 +551,11 @@ export async function gradeCriterionLevel(
     items,
     pass1,
     taskDocuments: taskDocumentsForGrading(assessment.id),
-    aLevelAnchor: criterion === "C" && a ? a.level_final ?? a.level_proposed : null,
+    subjectKey: subjectKeyOf(assessment),
+    aLevelAnchor:
+      criterion === "C" && a && wordingFor(subjectKeyOf(assessment)).mathematics
+        ? a.level_final ?? a.level_proposed
+        : null,
     priorFinal: levels.find((l) => l.criterion === criterion)?.level_final ?? null,
     forbiddenNames: getForbiddenNames(student.class_id),
   });
@@ -547,7 +593,7 @@ const EVIDENCE_STYLE = `HOW TO WRITE EVIDENCE — these lines are read by the te
 function collectRubrics(assessmentId: number, criteria: Criterion[]): string {
   const parts: string[] = [];
   for (const c of criteria) {
-    if (c === "B" || c === "D") {
+    {
       const r = getRubric(assessmentId, c);
       if (!r || r.content.trim() === "") continue;
       const hasDescriptors = listRubricDescriptors(assessmentId, c).length > 0;
@@ -562,7 +608,9 @@ function collectRubrics(assessmentId: number, criteria: Criterion[]): string {
 
 function renderItemsBlock(
   items: { q: QuestionRow; tq: TranscriptQuestion }[],
-  perQuestionSolution: Map<number, string>
+  perQuestionSolution: Map<number, string>,
+  /** The teacher's answers are one good answer each, not the key. */
+  exemplar = false
 ): string {
   return items
     .map(({ q, tq }) => {
@@ -571,7 +619,15 @@ function renderItemsBlock(
       return `--- Question ${q.number} (max ${q.max_points} points${target ? ` · learning target: ${target.name}` : ""}) ---
 STUDENT WORK (transcribed):
 ${renderResolvedTranscript(tq)}
-${sol ? `WORKED SOLUTION (reference):\n${sol}` : "WORKED SOLUTION: (see whole-assessment notes)"}`;
+${
+        exemplar
+          ? sol
+            ? `TEACHER'S EXEMPLAR ANSWER (one good answer, not the only one):\n${sol}`
+            : "TEACHER'S EXEMPLAR ANSWER: (see whole-assessment notes)"
+          : sol
+            ? `WORKED SOLUTION (reference):\n${sol}`
+            : "WORKED SOLUTION: (see whole-assessment notes)"
+      }`;
     })
     .join("\n\n");
 }
@@ -584,9 +640,14 @@ function buildPass1Prompt(args: {
   wholeNotes: string;
   rubricText: string;
   taskDocuments?: string;
+  wording: SubjectWording;
+  /** The criteria judged against a rubric (mathematics: B and D). */
+  rubricCriteria: Criterion[];
   wantsCommunication: boolean;
   communicationRubric?: string | null;
   communicationDescriptors?: RubricDescriptorRow[];
+  /** The teacher's solution is an exemplar, not the answer key. */
+  exemplar?: boolean;
 }): string {
   const {
     pseudonym,
@@ -596,43 +657,62 @@ function buildPass1Prompt(args: {
     wholeNotes,
     rubricText,
     taskDocuments = "",
+    wording: w,
+    rubricCriteria,
     wantsCommunication,
     communicationRubric,
     communicationDescriptors = [],
+    exemplar = false,
   } = args;
-  const rubricCriteria = criteria.filter((c) => c === "B" || c === "D");
-  return `You are grading a MYP mathematics assessment for student ${pseudonym}. Criteria assessed: ${criteria.join(", ")}.
-Grade STRICTLY from the transcribed student work below against the worked solution. Award partial credit as the worked solution allows.
+  return `You are grading a MYP ${w.noun} assessment for student ${pseudonym}. Criteria assessed: ${criteria.join(", ")}.
+${
+    exemplar
+      ? `Grade STRICTLY from the transcribed student work below. The teacher's answer given with each question is an EXEMPLAR:
+one good answer, not the only one. Award the points for any answer that is as correct and complete, even if it is
+worded or worked differently; use the exemplar to see the standard and what a full answer covers.`
+      : "Grade STRICTLY from the transcribed student work below against the worked solution. Award partial credit as the worked solution allows."
+  }
 
 RULES:
 1. EVIDENCE BEFORE JUDGMENT. Every point you award OR deny must cite the specific step of the student's work.
-   Example: "Step 2 correctly applies the cosine rule; step 4 divides by 2 instead of 3 -> 1 of 2 marks."
+   Example: ${
+     w.mathematics
+       ? `"Step 2 correctly applies the cosine rule; step 4 divides by 2 instead of 3 -> 1 of 2 marks."`
+       : `"Step 2 states the correct relationship; step 4 applies it to the wrong quantity -> 1 of 2 marks."`
+   }
    No evidence, no claim.
 2. FOLLOW-THROUGH. An error carried forward does NOT get re-penalized in later steps: if the method after a
    wrong intermediate value is correct, award the method marks per the worked solution. Set followThrough:true
    for a question when you applied a follow-through allowance.
-2b. ROUNDING LENIENCY (teacher's standing rule): a final answer whose VALUE is correct but is not rounded to the
+${
+    w.mathematics
+      ? `2b. ROUNDING LENIENCY (teacher's standing rule): a final answer whose VALUE is correct but is not rounded to the
    instructed precision (e.g. 4 s.f. instead of 3 s.f., or left unrounded) still earns its answer mark. Note the
    rounding slip in the evidence (it belongs to the Criterion C conversation), but do not withhold the mark for it.
-3. A BLANK question earns 0 — say so plainly in the evidence.
+`
+      : ""
+  }3. A BLANK question earns 0 — say so plainly in the evidence.
 4. An "[UNGRADEABLE illegible segment]" line earns no credit for that segment; grade only what is legible.
    Steps prefixed "[scratch]" are rough work the teacher excluded from grading — do not award or deduct
    marks for them (the teacher removes the prefix to include a step).
-   TEACHER'S STANDING RULE: a step marked "[CROSSED OUT …]" earns NO credit even if it is mathematically
+   TEACHER'S STANDING RULE: a step marked "[CROSSED OUT …]" earns NO credit even if it is ${w.adverb}
    correct — the student rejected that work. Never award marks based on crossed-out content, and never
    let it stand in for a step the student did not write.
 ${
-    rubricCriteria.length > 0
+    exemplar
+      ? `5. The teacher's answers are exemplars, not an answer key: judge ${w.adjective} correctness and completeness
+   against the question${rubricCriteria.length > 0 ? ` and, for criteria ${rubricCriteria.join("/")}, the RUBRIC below` : ""}, not similarity to the exemplar.`
+      : rubricCriteria.length > 0
       ? `5. For criteria ${rubricCriteria.join("/")}, the worked solution is a REFERENCE, not a rigid answer key.
-   The student's solution path may legitimately differ — judge mathematical validity against the RUBRIC below,
+   The student's solution path may legitimately differ — judge ${w.adjective} validity against the RUBRIC below,
    not similarity to the reference.`
-      : "5. Judge purely on mathematical correctness against the worked solution."
+      : `5. Judge purely on ${w.adjective} correctness against the worked solution.`
 }
 
 ${EVIDENCE_STYLE}
 
-${wholeNotes ? `WHOLE-ASSESSMENT WORKED-SOLUTION NOTES:\n${wholeNotes}\n` : ""}${rubricText ? `${rubricText}\n` : ""}${taskDocuments ? `${taskDocuments}\n` : ""}
-${renderItemsBlock(items, perQuestionSolution)}
+${wholeNotes ? `${exemplar ? "WHOLE-ASSESSMENT NOTES AND EXEMPLAR" : "WHOLE-ASSESSMENT WORKED-SOLUTION NOTES"}:\n${wholeNotes}\n` : ""}${rubricText ? `${rubricText}\n` : ""}${taskDocuments ? `${taskDocuments}\n` : ""}
+${renderItemsBlock(items, perQuestionSolution, exemplar)}
 ${
     wantsCommunication
       ? `
@@ -688,19 +768,22 @@ function buildPass2Prompt(args: {
   perQuestionSolution: Map<number, string>;
   wholeNotes: string;
   taskDocuments?: string;
+  wording: SubjectWording;
   pass1: Pass1Item[];
+  /** The teacher's solution is an exemplar, not the answer key. */
+  exemplar?: boolean;
 }): string {
-  const { pseudonym, items, perQuestionSolution, wholeNotes, taskDocuments = "", pass1 } = args;
-  return `You are a SKEPTICAL SECOND MARKER re-checking a first marker's grading of student ${pseudonym}'s MYP mathematics assessment.
+  const { pseudonym, items, perQuestionSolution, wholeNotes, taskDocuments = "", wording: w, pass1, exemplar = false } = args;
+  return `You are a SKEPTICAL SECOND MARKER re-checking a first marker's grading of student ${pseudonym}'s MYP ${w.noun} assessment.
 Your job is ONLY to find where the first pass was too GENEROUS and to LOWER points where the student's actual work does not support them.
 You may NEVER raise a mark. If the evidence fully supports the first pass, keep the same number and leave conservativeArgument empty.
 
 Be suspicious of: marks awarded despite missing justification, arithmetic the first pass overlooked, credit for steps that are actually wrong or illegible, and generous rounding. Cite the specific step in your argument whenever you lower a mark.
-
+${exemplar ? "The teacher's answers are exemplars, not an answer key: never lower a mark only because the student's answer differs from them.\n" : ""}
 ${EVIDENCE_STYLE}
 
-${wholeNotes ? `WHOLE-ASSESSMENT WORKED-SOLUTION NOTES:\n${wholeNotes}\n` : ""}${taskDocuments ? `${taskDocuments}\n` : ""}
-${renderItemsBlock(items, perQuestionSolution)}
+${wholeNotes ? `${exemplar ? "WHOLE-ASSESSMENT NOTES AND EXEMPLAR" : "WHOLE-ASSESSMENT WORKED-SOLUTION NOTES"}:\n${wholeNotes}\n` : ""}${taskDocuments ? `${taskDocuments}\n` : ""}
+${renderItemsBlock(items, perQuestionSolution, exemplar)}
 
 FIRST-PASS GRADING TO SCRUTINIZE:
 ${JSON.stringify(pass1, null, 2)}
@@ -736,9 +819,13 @@ function buildLevelPrompt(args: {
   items: { q: QuestionRow; tq: TranscriptQuestion }[];
   pass1: Pass1Item[];
   taskDocuments?: string;
+  subjectKey?: string | null;
   aLevelAnchor?: number | null;
 }): string {
   const { pseudonym, criterion, rubricContent, descriptors, items, pass1, taskDocuments = "", aLevelAnchor } = args;
+  const maths = wordingFor(args.subjectKey).mathematics;
+  // Mathematics: "Criterion B", as always. Another subject: its name too, since the letter alone means something different there.
+  const named = criterionLabel(args.subjectKey, criterion);
   const anchorNote =
     aLevelAnchor != null
       ? `\nCALIBRATION (teacher's standing rule): Criterion C almost always lands within 1 level of Criterion A. ` +
@@ -751,7 +838,7 @@ function buildLevelPrompt(args: {
       return `- Q${q.number}: ${p ? `${p.proposedPoints} pts — ${p.evidence}` : "(no grading)"}`;
     })
     .join("\n");
-  return `Propose the MYP Criterion ${criterion} level (0-8) for student ${pseudonym}, based ONLY on cited evidence from their graded work.
+  return `Propose the MYP ${named} level (0-8) for student ${pseudonym}, based ONLY on cited evidence from their graded work.
 ${anchorNote}
 
 ${
@@ -761,7 +848,9 @@ ${
         : `TASK-SPECIFIC RUBRIC — Criterion ${criterion}:\n${rubricContent}`
       : descriptors.length > 0
         ? `The band descriptors below are the rubric for Criterion ${criterion}.`
-        : `No task-specific rubric is on file for Criterion ${criterion}. Judge the level from the communication/quality evidence noted during grading (clarity of method, use of notation, coherence of the mathematical argument).`
+        : maths
+          ? `No task-specific rubric is on file for Criterion ${criterion}. Judge the level from the communication/quality evidence noted during grading (clarity of method, use of notation, coherence of the mathematical argument).`
+          : `No task-specific rubric is on file for ${named}. Judge the level against the published MYP descriptors for this criterion as far as the evidence allows, and say in the evidence that no rubric was on file.`
 }
 ${taskDocuments ? `\n${taskDocuments}\n` : ""}
 PER-QUESTION EVIDENCE FROM GRADING (the points marking, for reference):

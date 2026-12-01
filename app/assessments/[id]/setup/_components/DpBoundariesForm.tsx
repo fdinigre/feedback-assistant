@@ -1,5 +1,6 @@
 "use client";
 
+import { SavedNote } from "@/app/_components/SavedNote";
 import { useActionState } from "react";
 import type { GradeBoundary } from "@/lib/types";
 import { saveDpBoundaries, type DpFormState } from "../actions";
@@ -60,6 +61,7 @@ export function DpBoundariesForm({
       >
         {pending ? "Saving…" : "Save boundaries"}
       </button>
+      <SavedNote pending={pending} error={state.error} />
     </form>
   );
 }

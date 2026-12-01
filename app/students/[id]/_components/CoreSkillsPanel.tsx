@@ -3,88 +3,113 @@ import Link from "next/link";
 import { MarkingQuotes, StoppedNote } from "@/app/students/_components/CommonMistakes";
 import { PRIOR_KNOWLEDGE_SKILL_IDS } from "@/lib/errors/core-skills";
 import type { CoreSkillStanding } from "@/lib/students/patterns";
-import type { SkillTargets } from "@/lib/students/skillTargets";
-import { WriteTargetsButton } from "./WriteTargetsButton";
+import type { TargetTrend } from "@/lib/targets/trends";
 
-type TargetBySkill = Map<string, { target: string; questionsAtWriting: number }>;
+/**
+ * Only what has come up on two or more tasks: that is a habit worth the student
+ * page. A slip seen on one task belongs to that task, so it is counted here and
+ * linked to the task's page (where the class view lists it) instead of shown.
+ */
+function TargetGroups({ targets }: { targets: TargetTrend[] }) {
+  const recurring = targets.filter((t) => t.assessmentIds.length >= 2);
+  const once = targets.filter((t) => t.assessmentIds.length < 2);
 
-function SkillGroups({
-  skills,
-  targets,
-}: {
-  skills: CoreSkillStanding[];
-  targets?: TargetBySkill;
-}) {
-  const recurring = skills.filter((s) => s.assessmentTitles.length >= 2);
-  const once = skills.filter((s) => s.assessmentTitles.length < 2);
+  // One-task targets, grouped by the task they happened on.
+  const onceByTask = new Map<number, { title: string; count: number }>();
+  for (const t of once) {
+    const id = t.assessmentIds[0];
+    const entry = onceByTask.get(id) ?? { title: t.assessmentTitles[0], count: 0 };
+    entry.count += 1;
+    onceByTask.set(id, entry);
+  }
+
   return (
-    <div className="grid gap-4 sm:grid-cols-2">
-      {[
-        { title: "On more than one task", rows: recurring },
-        { title: "On one task so far", rows: once },
-      ]
-        .filter((group) => group.rows.length > 0)
-        .map((group) => (
-          <div key={group.title} className="rounded-lg border border-slate-200 bg-white p-5">
-            <span className="block font-sans text-xs font-semibold uppercase tracking-wider text-slate-600">
-              {group.title}
+    <div className="space-y-3">
+      {recurring.length > 0 ? (
+        <ul className="grid gap-4 sm:grid-cols-2">
+          {recurring.map((t) => (
+            <li key={t.id} className="rounded-lg border border-slate-200 bg-white p-4">
+              <p className="text-[15px] font-medium leading-snug">{t.statement}</p>
+              <p className="mt-0.5 text-xs text-slate-500">
+                {t.skillName} · {t.mistakes} mistakes · {t.assessmentTitles.join(", ")}
+              </p>
+              <StoppedNote lastSeen={t.lastSeen} papersSince={t.papersSince ?? 0} />
+              <MarkingQuotes quotes={[...new Set(t.notes.map((n) => n.quote))].slice(0, 6)} />
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className="text-sm text-slate-600">
+          No prior-knowledge target has come up on more than one task yet.
+        </p>
+      )}
+      {onceByTask.size > 0 && (
+        <p className="text-xs text-slate-500">
+          Also seen on one task only, listed on that task&rsquo;s page:{" "}
+          {[...onceByTask.entries()].map(([id, { title, count }], i) => (
+            <span key={id}>
+              {i > 0 && ", "}
+              <Link href={`/assessments/${id}`} className="underline underline-offset-2">
+                {title}
+              </Link>{" "}
+              ({count})
             </span>
-            <ul className="mt-3 space-y-3">
-              {group.rows.map((s) => {
-                const t = targets?.get(s.id);
-                return (
-                  <li key={s.id}>
-                    {t ? (
-                      <>
-                        <p className="text-[15px] font-medium leading-snug">{t.target}</p>
-                        <p className="mt-0.5 text-xs text-slate-500">
-                          {s.name} · {s.questions} question{s.questions === 1 ? "" : "s"} ·{" "}
-                          {s.assessmentTitles.join(", ")}
-                        </p>
-                        {t.questionsAtWriting !== s.questions && (
-                          <p className="mt-0.5 text-xs text-amber-700">
-                            The marking has changed since this was written. Rewrite the targets.
-                          </p>
-                        )}
-                      </>
-                    ) : (
-                      <>
-                        <p className="text-[15px] font-medium leading-snug">{s.name}</p>
-                        <p className="mt-0.5 text-xs text-slate-500">
-                          {s.questions} question{s.questions === 1 ? "" : "s"} ·{" "}
-                          {s.assessmentTitles.join(", ")}
-                        </p>
-                      </>
-                    )}
-                    <StoppedNote lastSeen={s.lastSeen} papersSince={s.papersSince} />
-                    <MarkingQuotes quotes={s.quotes} />
-                  </li>
-                );
-              })}
-            </ul>
-          </div>
-        ))}
+          ))}
+          .
+        </p>
+      )}
+    </div>
+  );
+}
+
+/** Skills that have no targets (graphing, units, notation...): by skill, recurring only. */
+function SkillGroups({ skills }: { skills: CoreSkillStanding[] }) {
+  const recurring = skills.filter((s) => s.assessmentTitles.length >= 2);
+  const once = skills.length - recurring.length;
+  return (
+    <div className="space-y-3">
+      {recurring.length > 0 ? (
+        <ul className="grid gap-4 sm:grid-cols-2">
+          {recurring.map((s) => (
+            <li key={s.id} className="rounded-lg border border-slate-200 bg-white p-4">
+              <p className="text-[15px] font-medium leading-snug">{s.name}</p>
+              <p className="mt-0.5 text-xs text-slate-500">
+                {s.questions} question{s.questions === 1 ? "" : "s"} · {s.assessmentTitles.join(", ")}
+              </p>
+              <StoppedNote lastSeen={s.lastSeen} papersSince={s.papersSince} />
+              <MarkingQuotes quotes={s.quotes} />
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className="text-sm text-slate-600">None of these has come up on more than one task yet.</p>
+      )}
+      {once > 0 && (
+        <p className="text-xs text-slate-500">
+          {once} more seen on one task only, listed on that task&rsquo;s page.
+        </p>
+      )}
     </div>
   );
 }
 
 /**
- * Prior-knowledge skills that have cost marks, read from the core-skill tags on
- * each paper; a skill on two or more tasks is the thing to keep an eye on all
- * year, whatever the next unit is about.
+ * Prior-knowledge learning targets, each a fixed "I can" statement the student's
+ * marking notes were matched to, so the same slip reads the same for every
+ * student. A target on two or more tasks is the thing to keep an eye on all year,
+ * whatever the next unit is about.
  */
 export function CoreSkillsPanel({
   skills,
+  targets,
   scanned,
   graded,
   unsorted,
-  studentId,
-  targets,
 }: {
+  /** Skill-level standings: used for the skills that have no targets, and to spot unmatched notes. */
   skills: CoreSkillStanding[];
-  studentId: number;
-  /** The saved AI-written targets, or null before the teacher has asked for them. */
-  targets: SkillTargets | null;
+  /** This student's mistakes by fixed target. */
+  targets: TargetTrend[];
   /** Graded papers that have been through the skills pass, out of `graded`. */
   scanned: number;
   graded: number;
@@ -114,33 +139,32 @@ export function CoreSkillsPanel({
     );
   }
 
-  const prior = skills.filter((s) => PRIOR_KNOWLEDGE_SKILL_IDS.has(s.id));
   const other = skills.filter((s) => !PRIOR_KNOWLEDGE_SKILL_IDS.has(s.id));
-
-  const targetBySkill: TargetBySkill = new Map(
-    (targets?.targets ?? []).map((t) => [t.skill, t])
-  );
+  // Prior-knowledge notes that have no target yet (the saved mistakes are matched
+  // from the Targets page): say so rather than show an empty section.
+  const waiting = skills.some((s) => PRIOR_KNOWLEDGE_SKILL_IDS.has(s.id)) && targets.length === 0;
 
   return (
     <div className="space-y-4">
-      {prior.length > 0 && (
-        <WriteTargetsButton
-          studentId={studentId}
-          hasTargets={targetBySkill.size > 0}
-          generatedAt={targets?.generatedAt ?? null}
-        />
-      )}
-      {prior.length === 0 ? (
-        <p className="text-sm text-slate-600">
-          No prior-knowledge skill has cost marks on the papers sorted so far.
+      {targets.length > 0 ? (
+        <TargetGroups targets={targets} />
+      ) : waiting ? (
+        <p className="rounded-lg border border-dashed border-slate-300 bg-slate-50 p-4 text-sm text-slate-600">
+          This student&rsquo;s mistakes have not been matched to learning targets yet. Match them from the{" "}
+          <Link href="/targets" className="underline underline-offset-2">
+            Targets page
+          </Link>
+          .
         </p>
       ) : (
-        <SkillGroups skills={prior} targets={targetBySkill} />
+        <p className="text-sm text-slate-600">
+          No prior-knowledge target has cost marks on the papers sorted so far.
+        </p>
       )}
       {other.length > 0 && (
         <details className="rounded-lg border border-slate-200 bg-white p-4">
           <summary className="cursor-pointer text-sm font-semibold text-slate-700">
-            Other skills that cost marks ({other.length})
+            Other skills that cost marks ({other.filter((o) => o.assessmentTitles.length >= 2).length})
             <span className="ml-2 font-normal text-slate-500">
               graphing, units, notation, calculator use
             </span>

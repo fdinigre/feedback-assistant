@@ -12,6 +12,7 @@ import { recomputeCriterionA } from "@/lib/marking/criterion-a";
 import { getDpGrading, recomputeAndPersistDpResult, upsertDpGrading } from "@/lib/submissions/dp-grading";
 import type { AssessmentRow, DpGradingQuestion } from "@/lib/types";
 import type { MarkChange } from "./diff";
+import { HAND_MARK_EVIDENCE } from "./labels";
 
 export type ApplyResult = {
   marksChanged: number;
@@ -56,7 +57,7 @@ export function applyMarkChanges(
           proposedPoints: change.incoming,
           conservativePoints: change.incoming,
           finalPoints: change.incoming,
-          evidence: "Mark entered from the teacher's marks sheet; the app did not mark this question.",
+          evidence: HAND_MARK_EVIDENCE,
           followThrough: false,
           conservativeArgument: null,
         },
