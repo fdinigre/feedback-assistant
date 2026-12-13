@@ -3,11 +3,14 @@ import "server-only";
 import { generateDraftFeedback, generateMathCheckOnly } from "@/lib/ia/feedback";
 import { runDraftPipeline } from "@/lib/ia/draft-pipeline";
 import { generateStudentFeedback } from "@/lib/ia/student-feedback";
+import { tidyStudentComments } from "@/lib/ia/student-comments";
+import { generateFinalMarks } from "@/lib/ia/marking";
 import { createRun, isRunning, processRun, type ClassJob, type ClassRun, type JobFn } from "@/lib/ia/class-run-core";
-import type { IaDraftFeedback } from "@/lib/types";
+import type { IaDraftFeedback, IaFinalMarks } from "@/lib/types";
 
 /** How many students are worked on at once (each math check is itself split into chunks). */
-const AT_ONCE = 2;
+// The one AI queue (lib/ai/queue.ts) limits the requests; this keeps it fed.
+const AT_ONCE = 3;
 
 // One run at a time for the whole app, kept on globalThis so it survives the dev
 // server reloading this module. It lives as long as the app is running: quitting
@@ -29,6 +32,17 @@ const JOBS: Record<ClassJob, JobFn> = {
   },
   student: async (explorationId) => {
     await generateStudentFeedback(explorationId);
+  },
+  comments: async (explorationId) => {
+    await tidyStudentComments(explorationId);
+  },
+  final: async (explorationId) => {
+    const marks = (await generateFinalMarks(explorationId)).content as IaFinalMarks;
+    const notes = [
+      marks.mathCheckError ? `the math recheck failed (${marks.mathCheckError})` : "",
+      marks.followUpError ? `the follow-up on the draft feedback failed (${marks.followUpError})` : "",
+    ].filter(Boolean);
+    return notes.length ? { note: `Marked, but ${notes.join(" and ")}.` } : undefined;
   },
 };
 

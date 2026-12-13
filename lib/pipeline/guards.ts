@@ -149,3 +149,20 @@ export function scrubOutput(text: string, forbiddenNames: string[]): ScrubResult
   }
   return { text: out, warnings };
 }
+
+/**
+ * For teacher-written documents (a blank test, a task sheet) only: teachers sometimes
+ * put a student's name in a question as a fun nod. Those names are swapped for the
+ * neutral word "Student" before the text goes to the AI, so the privacy guard passes
+ * and no name leaves the computer. Never use this on student work: there a name means
+ * the page was not masked, and the guard must still stop it.
+ */
+export function neutralizeRosterNames(text: string, forbiddenNames: string[] = getForbiddenNames()): string {
+  let out = text;
+  // Longest first, so a full name is replaced whole before its parts.
+  for (const name of [...forbiddenNames].sort((a, b) => b.length - a.length)) {
+    if (!name.trim()) continue;
+    out = out.replace(nameRegex(name.trim(), "gi"), "Student");
+  }
+  return out;
+}

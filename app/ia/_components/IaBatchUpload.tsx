@@ -103,7 +103,7 @@ export function IaBatchUpload({ students }: { students: BatchStudent[] }) {
   }
 
   return (
-    <section>
+    <section className="look-panel">
       <h2 className="text-lg font-medium">Upload IA files for the class</h2>
       <p className="mt-1 text-sm text-slate-600">
         Drop many files at once. Each is matched to a student by the name in its file name; check the

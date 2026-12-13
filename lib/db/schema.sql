@@ -517,6 +517,6 @@ CREATE TABLE IF NOT EXISTS subject_guides (
 -- are saved over the AI's; writing them again replaces the lot.
 CREATE TABLE IF NOT EXISTS paper_annotations (
   submission_id INTEGER PRIMARY KEY REFERENCES submissions(id) ON DELETE CASCADE,
-  content TEXT NOT NULL, -- JSON PaperAnnotation[]
+  content TEXT NOT NULL, -- JSON PaperAnnotation[], or { annotations, summary } for a paper with the end summary
   updated_at TEXT NOT NULL DEFAULT (datetime('now'))
 );

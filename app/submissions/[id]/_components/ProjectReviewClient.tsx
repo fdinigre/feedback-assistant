@@ -388,7 +388,7 @@ export function ProjectReviewClient({
       )}
 
       <div className="grid grid-cols-1 gap-6 lg:h-[calc(100vh-9rem)] lg:min-h-[34rem] lg:grid-cols-2">
-        <div className="flex min-h-0 flex-col">
+        <div className="look-pane flex min-h-0 flex-col">
           <h2 className="mb-2 shrink-0 text-lg font-semibold tracking-tight">The files</h2>
           <SubmissionFilesViewer
             submissionId={submission.id}
@@ -398,7 +398,7 @@ export function ProjectReviewClient({
           />
         </div>
 
-        <div className="flex min-h-0 min-w-0 flex-col">
+        <div className="look-pane flex min-h-0 min-w-0 flex-col">
           <h2 className="mb-2 shrink-0 text-lg font-semibold tracking-tight">What the grader reads</h2>
           <div className="min-h-0 flex-1 overflow-y-auto pr-1">
             {!work ? (

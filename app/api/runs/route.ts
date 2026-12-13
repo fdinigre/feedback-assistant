@@ -1,13 +1,13 @@
 import { NextResponse } from "next/server";
 import { getAssessment, getStudentShown, getSubmission } from "@/lib/db/queries";
-import { activeAssessmentRuns, assessmentRun, startAssessmentRun, stopAssessmentRun } from "@/lib/runs/class-run";
+import { activeAssessmentRuns, assessmentRun, startAssessmentRun, stopAssessmentRun, type ClassStage } from "@/lib/runs/class-run";
 import { listPaperJobs, paperJobsFor, type RunStage } from "@/lib/runs/registry";
 import { currentRun as currentIaRun } from "@/lib/ia/class-run";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-const STAGES: RunStage[] = ["transcribe", "grade", "report", "errorTags"];
+const STAGES: ClassStage[] = ["transcribe", "grade", "report", "errorTags", "all"];
 
 const VERB: Record<RunStage, string> = {
   transcribe: "Transcribing",
@@ -26,7 +26,7 @@ function summaries(): RunningSummary[] {
     const done = r.items.filter((i) => i.phase !== "queued" && i.phase !== "working").length;
     out.push({
       key: `class-${r.assessmentId}`,
-      text: `${VERB[r.stage]} · ${done} of ${r.items.length} · ${r.title}${r.stopRequested ? " (stopping)" : ""}`,
+      text: `${r.stage === "all" ? "Reading, marking and writing reports" : VERB[r.stage]} · ${done} of ${r.items.length} · ${r.title}${r.stopRequested ? " (stopping)" : ""}`,
       href: `/assessments/${r.assessmentId}/submissions`,
     });
   }

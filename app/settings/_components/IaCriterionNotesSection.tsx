@@ -33,7 +33,7 @@ export function IaCriterionNotesSection({ notes }: { notes: IaCriterionNotes }) 
   }
 
   return (
-    <section>
+    <section className="look-panel">
       <h2 className="text-lg font-medium">IA criterion notes</h2>
       <p className="mt-1 text-sm text-slate-600">
         The IB guide&rsquo;s own clarifications of how to read each Exploration criterion. They are

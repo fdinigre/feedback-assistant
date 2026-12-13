@@ -19,6 +19,15 @@ import {
 import { getForbiddenNames, scrubOutput } from "@/lib/pipeline/guards";
 import { EFFORT_SETTING_KEY, parseEffort, type EffortKind } from "@/lib/ai/effort";
 import { AI_PROVIDER_SETTING, aiProvider, parseAiProvider, type AiProvider } from "@/lib/ai/provider";
+import {
+  CLAUDE_EFFORT_KEY,
+  CLAUDE_KINDS,
+  CLAUDE_MODEL_KEY,
+  parseClaudeEffort,
+  parseClaudeModel,
+  type ClaudeKind,
+} from "@/lib/ai/claude-choice";
+import { AT_ONCE_MAX, AT_ONCE_SETTING, parseAtOnce } from "@/lib/ai/queue";
 import { claudeAccountStatus } from "@/lib/ai/claude";
 import { geminiAccountStatus, type AccountStatus } from "@/lib/ai/gemini";
 
@@ -93,6 +102,35 @@ export async function saveEffortAction(kind: EffortKind, value: string): Promise
   const effort = parseEffort(value);
   if (!effort || !(kind in EFFORT_SETTING_KEY)) return { error: "That isn't an effort level." };
   setAppSetting(EFFORT_SETTING_KEY[kind], effort);
+  revalidatePath("/settings");
+  return { error: null };
+}
+
+/** Saves which Claude model, or how much effort, one kind of work gets (see lib/ai/claude-choice.ts). */
+export async function saveClaudeChoiceAction(
+  kind: ClaudeKind,
+  what: "model" | "effort",
+  value: string
+): Promise<{ error: string | null }> {
+  if (!(CLAUDE_KINDS as readonly string[]).includes(kind)) return { error: "That isn't a kind of work." };
+  if (what === "model") {
+    const model = parseClaudeModel(value);
+    if (!model) return { error: "That isn't one of the models." };
+    setAppSetting(CLAUDE_MODEL_KEY(kind), model);
+  } else {
+    const effort = parseClaudeEffort(value);
+    if (!effort) return { error: "That isn't an effort level." };
+    setAppSetting(CLAUDE_EFFORT_KEY(kind), effort);
+  }
+  revalidatePath("/settings");
+  return { error: null };
+}
+
+/** Saves how many AI requests may be in flight at once (see lib/ai/queue.ts). Applies from the next request. */
+export async function saveAtOnceAction(value: number): Promise<{ error: string | null }> {
+  const n = parseAtOnce(value);
+  if (!n) return { error: `Choose a number from 1 to ${AT_ONCE_MAX}.` };
+  setAppSetting(AT_ONCE_SETTING, String(n));
   revalidatePath("/settings");
   return { error: null };
 }

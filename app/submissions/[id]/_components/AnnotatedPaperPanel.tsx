@@ -6,6 +6,8 @@ import { useMemo, useState } from "react";
 // library, which must not be loaded in the browser).
 type Kind = "ok" | "improve" | "wrong";
 type Annotation = { id: string; questionNumber: string; page: number; y: number; kind: Kind; comment: string };
+// Kept in step with SummaryView in lib/annotate/summary.ts.
+type Summary = { rows: { criterion: string; strand: string; label: string; level: string; why: string }[]; comment: string };
 
 const KIND: Record<Kind, { hex: string; mark: string; label: string }> = {
   ok: { hex: "#17803a", mark: "✓", label: "Right" },
@@ -18,22 +20,28 @@ const BUTTON = "rounded-md border border-slate-300 px-3 py-1.5 text-sm font-medi
 /**
  * The annotated copy of this paper: the scan with a short comment beside each
  * question. The comments are written by the AI from the marking on record, then
- * hers to edit, move and remove before she downloads the PDF.
+ * hers to edit, move and remove before she downloads the PDF. A Criterion B or D
+ * paper also ends with a strand table and an overall comment, drafted in the same
+ * call and edited here.
  */
 export function AnnotatedPaperPanel({
   submissionId,
   pageCount,
   initial,
+  initialSummary,
   blocked,
 }: {
   submissionId: number;
   pageCount: number;
   /** The saved comments; null when none have been written yet. */
   initial: Annotation[] | null;
+  /** The end-of-paper summary, for a Criterion B or D paper that has one. */
+  initialSummary: Summary | null;
   /** Why this paper cannot be annotated yet, or null. */
   blocked: string | null;
 }) {
   const [rows, setRows] = useState<Annotation[] | null>(initial);
+  const [summary, setSummary] = useState<Summary | null>(initialSummary);
   const [dirty, setDirty] = useState(false);
   const [busy, setBusy] = useState<"write" | "save" | null>(null);
   const [note, setNote] = useState<string | null>(null);
@@ -47,6 +55,12 @@ export function AnnotatedPaperPanel({
 
   function change(id: string, patch: Partial<Annotation>) {
     setRows((rs) => (rs ?? []).map((r) => (r.id === id ? { ...r, ...patch } : r)));
+    setDirty(true);
+    setNote(null);
+  }
+
+  function changeSummary(next: Summary) {
+    setSummary(next);
     setDirty(true);
     setNote(null);
   }
@@ -66,8 +80,10 @@ export function AnnotatedPaperPanel({
       if (!res.ok) throw new Error(data.error ?? "Could not write the comments.");
       const got = (await (await fetch(`/api/review/annotations?submissionId=${submissionId}`)).json()) as {
         annotations: Annotation[] | null;
+        summary: Summary | null;
       };
       setRows(got.annotations ?? []);
+      setSummary(got.summary ?? null);
       setDirty(false);
       setActiveId(null);
       setNote("Comments written ✓ Read them through before you download.");
@@ -85,7 +101,14 @@ export function AnnotatedPaperPanel({
       const res = await fetch("/api/review/annotations", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ submissionId, annotations: rows ?? [] }),
+        body: JSON.stringify({
+          submissionId,
+          annotations: rows ?? [],
+          summary: summary && {
+            whys: summary.rows.map((r) => ({ criterion: r.criterion, strand: r.strand, why: r.why })),
+            comment: summary.comment,
+          },
+        }),
       });
       const data = (await res.json()) as { annotations?: Annotation[]; error?: string };
       if (!res.ok || !data.annotations) throw new Error(data.error ?? "Could not save the comments.");
@@ -127,7 +150,7 @@ export function AnnotatedPaperPanel({
   const has = rows !== null && rows.length > 0;
 
   return (
-    <section id="annotated" className="scroll-mt-4 rounded-lg border border-slate-200 bg-white p-4">
+    <section id="annotated" className="look-panel scroll-mt-4 rounded-lg border border-slate-200 bg-white p-4">
       <h2 className="text-lg font-semibold">Annotated paper</h2>
       <p className="mt-1 max-w-3xl text-sm text-slate-600">
         The student&rsquo;s own paper with a short comment in the margin beside each question, to download and hand
@@ -294,6 +317,57 @@ export function AnnotatedPaperPanel({
                 ))}
             </div>
           </div>
+        </div>
+      )}
+
+      {summary && rows !== null && !blocked && (
+        <div className="mt-6 border-t border-slate-200 pt-4">
+          <h3 className="text-base font-semibold">Summary on the last page</h3>
+          <p className="mt-1 max-w-3xl text-sm text-slate-600">
+            Printed after the last page of the paper: one row for each strand of the rubric, then your comment. The
+            levels come from the rubric ticks above and follow them if you change a tick. The reasons and the comment
+            are a draft: change any of them.
+          </p>
+          <table className="mt-3 w-full max-w-4xl border-collapse text-sm">
+            <thead>
+              <tr className="bg-slate-100 text-left">
+                <th className="border border-slate-300 px-2 py-1 font-semibold">Strand</th>
+                <th className="border border-slate-300 px-2 py-1 font-semibold">Level</th>
+                <th className="border border-slate-300 px-2 py-1 font-semibold">Why</th>
+              </tr>
+            </thead>
+            <tbody>
+              {summary.rows.map((r, i) => (
+                <tr key={`${r.criterion}-${r.strand}`}>
+                  <td className="border border-slate-300 px-2 py-1 align-top font-medium">{r.label}</td>
+                  <td className="whitespace-nowrap border border-slate-300 px-2 py-1 align-top">{r.level}</td>
+                  <td className="border border-slate-300 p-1">
+                    <textarea
+                      value={r.why}
+                      onChange={(e) =>
+                        changeSummary({
+                          ...summary,
+                          rows: summary.rows.map((x, n) => (n === i ? { ...x, why: e.target.value } : x)),
+                        })
+                      }
+                      rows={r.why.length > 90 ? 2 : 1}
+                      aria-label={`Why, for ${r.label}`}
+                      className="w-full rounded border border-slate-300 px-2 py-1 text-sm"
+                    />
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <label className="mt-3 block max-w-4xl text-sm font-medium">
+            Comments
+            <textarea
+              value={summary.comment}
+              onChange={(e) => changeSummary({ ...summary, comment: e.target.value })}
+              rows={4}
+              className="mt-1 w-full rounded border border-slate-300 px-2 py-1 text-sm font-normal"
+            />
+          </label>
         </div>
       )}
     </section>

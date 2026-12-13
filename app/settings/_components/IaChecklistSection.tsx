@@ -25,7 +25,7 @@ export function IaChecklistSection({ checklist }: { checklist: string }) {
   }
 
   return (
-    <section>
+    <section className="look-panel">
       <h2 className="text-lg font-medium">IA checklist</h2>
       <p className="mt-1 text-sm text-slate-600">
         Your personal checklist for the Mathematical Exploration. It&rsquo;s sent to the AI alongside the

@@ -35,7 +35,12 @@ import type {
 } from "@/lib/types";
 import type { SubmissionNav } from "@/lib/submissions/nav";
 import { Breadcrumb } from "@/app/_components/Breadcrumb";
+import { LookHeader } from "@/app/_components/LookHeader";
+import { LookStats, type LookStat } from "@/app/_components/LookStats";
+import { LookStrip } from "@/app/_components/LookStrip";
+import { LOOK_PILL, LOOK_PILL_PRIMARY } from "@/lib/look";
 import { SubmissionFilesViewer } from "./SubmissionFilesViewer";
+import { ReadFromPage, type ReadTarget } from "./ReadFromPage";
 import type { FileTab } from "@/lib/intake/file-tabs";
 import { QuestionPanel } from "./QuestionPanel";
 import { CriterionLevelPanel } from "./CriterionLevelPanel";
@@ -239,6 +244,8 @@ export function ReviewClient({
 
   // Transcript edits save themselves a moment after the last change.
   const autosave = useTranscriptAutosave(submission.id, transcriptMap);
+  // Reading one question's answer from another page: the page (and box) being pointed at.
+  const [readTarget, setReadTarget] = useState<ReadTarget | null>(null);
   /** Applies an edit to one question's transcript and queues it to save. */
   function editTranscript(questionId: number, edit: (t: TranscriptQuestion) => TranscriptQuestion) {
     autosave.markDirty(questionId);
@@ -504,6 +511,98 @@ export function ReviewClient({
 
   return (
     <div>
+      {/* The new look: who and which paper in the header, then what needs checking
+          and four numbers, before anything else on the page. */}
+      <LookHeader
+        eyebrow={`${assessment.title} · Submissions`}
+        title={`${student ? student.name : "Unassigned submission"}${
+          nav.position && nav.total > 0 ? ` · paper ${nav.position} of ${nav.total}` : ""
+        }`}
+      >
+        {nav.prevId && (
+          <Link href={`/submissions/${nav.prevId}`} className={LOOK_PILL}>
+            Previous
+          </Link>
+        )}
+        {nav.nextId && (
+          <Link href={`/submissions/${nav.nextId}`} className={LOOK_PILL}>
+            Next
+          </Link>
+        )}
+        {nav.nextNeedingReviewId && (
+          <Link
+            href={`/submissions/${nav.nextNeedingReviewId}${
+              nav.nextNeedingReviewQuestionId ? `#q-${nav.nextNeedingReviewQuestionId}` : ""
+            }`}
+            className={LOOK_PILL_PRIMARY}
+          >
+            Next needing review
+          </Link>
+        )}
+      </LookHeader>
+      {(() => {
+        const toCheck = questions.filter(
+          (q) => !differenceByQuestionId.has(q.id) && questionNeedsReview(transcriptMap[q.id])
+        ).length;
+        const marked = questions.filter((q) => gradingByQuestionId.has(q.id));
+        const total = marked.reduce((sum, q) => sum + effectivePoints(gradingByQuestionId.get(q.id)!), 0);
+        const maxTotal = questions.reduce((sum, q) => sum + q.max_points, 0);
+        const warnings = submission.warnings ?? [];
+        const levels = Object.values(levelMap).sort((a, b) => a.criterion.localeCompare(b.criterion));
+        const stats: LookStat[] = [
+          {
+            label: "Total marks",
+            value: marked.length === 0 ? "–" : `${total}/${maxTotal}`,
+            note:
+              marked.length === 0
+                ? "not marked yet"
+                : toCheck === 0
+                  ? "nothing to check"
+                  : `${toCheck} question${toCheck === 1 ? "" : "s"} to check`,
+            tone: "navy",
+          },
+          ...levels.slice(0, 2).map(
+            (l): LookStat => ({
+              label: `Criterion ${l.criterion} · the app's level`,
+              value: String(l.level_proposed),
+              note:
+                l.level_final !== null
+                  ? `final level ${l.level_final}`
+                  : l.level_proposed === l.level_conservative
+                    ? "both readings agree"
+                    : `the stricter reading gave ${l.level_conservative}`,
+              tone: l.level_final !== null && l.level_final !== l.level_proposed ? "amber" : "teal",
+            })
+          ),
+          {
+            label: "Status",
+            value: submission.status.charAt(0).toUpperCase() + submission.status.slice(1),
+            note: reportStatus === "approved" ? "report approved" : sections ? "report written" : "no report yet",
+            tone: "blue",
+          },
+        ];
+        return (
+          <>
+            {(toCheck > 0 || warnings.length > 0) && (
+              <LookStrip className="mb-5">
+                <span>
+                  {toCheck > 0 && (
+                    <>
+                      <b>
+                        {toCheck} question{toCheck === 1 ? "" : "s"} to check:
+                      </b>{" "}
+                      a part the app couldn&rsquo;t read, even on a second look. Marking went ahead without it.
+                    </>
+                  )}
+                </span>
+                {warnings.length > 0 && <span>{warnings.join(" · ")}</span>}
+              </LookStrip>
+            )}
+            <LookStats className="mb-6" stats={stats} />
+          </>
+        );
+      })()}
+      <div className="look-hide">
       <Breadcrumb
         items={[
           { label: assessment.title, href: `/assessments/${assessment.id}` },
@@ -511,8 +610,9 @@ export function ReviewClient({
           { label: student ? student.name : "Unassigned submission" },
         ]}
       />
+      </div>
 
-      <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 bg-white px-4 py-2.5">
+      <div className="look-hide mb-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 bg-white px-4 py-2.5">
         <div className="flex items-center gap-3">
           <NavLink href={nav.prevId ? `/submissions/${nav.prevId}` : undefined}>← Previous</NavLink>
           {nav.position && nav.total > 0 && (
@@ -540,7 +640,7 @@ export function ReviewClient({
 
       <div className="mb-6 flex flex-wrap items-start justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-semibold tracking-tight">
+          <h1 className="look-hide text-2xl font-semibold tracking-tight">
             {assessment.title} — {student ? student.name : "Unassigned submission"}
           </h1>
           <p className="mt-1 text-sm text-slate-500">
@@ -570,7 +670,7 @@ export function ReviewClient({
             </p>
           )}
           {submission.warnings && submission.warnings.length > 0 && (
-            <ul className="mt-2 space-y-1">
+            <ul className="look-hide mt-2 space-y-1">
               {submission.warnings.map((w, i) => {
                 // A warning settled on this paper needs no link; one settled in
                 // the assessment's setup does.
@@ -640,7 +740,7 @@ export function ReviewClient({
           : next === "transcribe"
             ? "Next: have the app read this paper."
             : next === "grade"
-              ? "Next: check anything it could not read below, then have the app mark it."
+              ? "Next: have the app mark it. Parts it could not read are flagged below to check afterwards; they no longer hold marking up."
               : next === "report"
                 ? "Next: check the marks below, then have the app write the report."
                 : reportStatus === "approved"
@@ -717,18 +817,27 @@ export function ReviewClient({
           constant this replaced, being a little out only makes the panes
           slightly taller or shorter, it cannot put the columns out of step. */}
       <div className="grid grid-cols-1 gap-6 lg:h-[calc(100vh-9rem)] lg:min-h-[34rem] lg:grid-cols-2">
-        <div className="flex min-h-0 flex-col">
+        <div className="look-pane flex min-h-0 flex-col">
           <h2 className="mb-2 shrink-0 text-lg font-semibold tracking-tight">The paper</h2>
           <SubmissionFilesViewer
             submissionId={submission.id}
             pageCount={submission.page_count}
             scratchPages={submission.scratch_pages}
             tabs={fileTabs}
+            draw={
+              readTarget
+                ? {
+                    page: readTarget.page,
+                    rect: readTarget.rect,
+                    onRect: (rect) => setReadTarget({ ...readTarget, rect }),
+                  }
+                : null
+            }
           />
         </div>
 
-        <div className="flex min-h-0 min-w-0 flex-col">
-          <div className="mb-2 flex shrink-0 flex-wrap items-center justify-between gap-2">
+        <div className="look-pane flex min-h-0 min-w-0 flex-col">
+          <div className="look-pane-head mb-2 flex shrink-0 flex-wrap items-center justify-between gap-2">
             <h2 className="text-lg font-semibold tracking-tight">
               {selectedIndex >= 0
                 ? `Question ${questions[selectedIndex].number}`
@@ -772,6 +881,7 @@ export function ReviewClient({
             ) : (
               <div className="space-y-4">
                 {questions.filter((q) => q.id === selectedQuestionId).map((q) => (
+                  <div key={q.id} className="space-y-4">
                   <QuestionPanel
                     key={q.id}
                     question={q}
@@ -809,6 +919,19 @@ export function ReviewClient({
                     }
                     onSaveGrading={() => saveGrading(q.id)}
                   />
+                  <ReadFromPage
+                    submissionId={submission.id}
+                    questionId={q.id}
+                    questionNumber={q.number}
+                    pageCount={submission.page_count ?? 0}
+                    transcript={transcriptMap[q.id] ?? null}
+                    target={readTarget}
+                    onTarget={setReadTarget}
+                    onContent={(content) => setTranscriptMap((m) => ({ ...m, [q.id]: content }))}
+                    onMarkAgain={() => void runPipeline("grade")}
+                    marking={running === "grade"}
+                  />
+                  </div>
                 ))}
               </div>
             )}

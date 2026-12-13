@@ -11,6 +11,8 @@ import { effectiveLevel, effectivePoints } from "@/lib/assessment/ai-default";
 import { isFmTest, isProject, questionsForStudent } from "@/lib/assessment/course";
 import { resolveStoredPath } from "@/lib/assessment/file-paths";
 import { buildAnnotatePrompt, readAnnotations, type AnnotateQuestion } from "@/lib/annotate/comments";
+import { readSummary, summaryPromptBlock } from "@/lib/annotate/summary";
+import { strandRowsFor } from "@/lib/annotate/summary-data";
 import {
   getAssessment,
   getStudent,
@@ -50,7 +52,7 @@ export function annotateBlock(assessment: AssessmentRow, submission: SubmissionR
 const store = globalThis as unknown as { __annotating?: Set<number> };
 const running = () => (store.__annotating ??= new Set<number>());
 
-export type AnnotateResult = { submissionId: number; count: number };
+export type AnnotateResult = { submissionId: number; count: number; summary: boolean };
 
 export async function annotateSubmission(submissionId: number): Promise<AnnotateResult> {
   const submission = getSubmission(submissionId);
@@ -112,6 +114,9 @@ export async function annotateSubmission(submissionId: number): Promise<Annotate
       ? `${total} out of ${max} points.`
       : levels.map((l) => `- Criterion ${l.criterion}: level ${effectiveLevel(l, assessment)}. ${l.evidence}`).join("\n");
 
+  // A Criterion B or D paper also gets the strand table and a comment on its last page.
+  const strands = isFmTest(assessment) ? [] : strandRowsFor(assessment.id, submission.id);
+
   const prompt = buildAnnotatePrompt({
     pseudonym: student.pseudonym,
     assessmentTitle: assessment.title,
@@ -120,19 +125,26 @@ export async function annotateSubmission(submissionId: number): Promise<Annotate
     questions: items,
     levelBlock,
     teacherInstructions: assessment.report_instructions,
+    summaryBlock: strands.length > 0 ? summaryPromptBlock(strands) : null,
   });
 
   running().add(submissionId);
   try {
     const raw = await runClaudeJson<unknown>({ purpose: "annotate", prompt, imagePaths, forbiddenNames });
-    const annotations = readAnnotations(raw, {
+    const scrub = (text: string) => scrubOutput(text, forbiddenNames).text.split(student.pseudonym).join("").trim();
+    // With a summary asked for, the answer is an object holding the comments; a bare
+    // list (the summary forgotten) still gives the margin comments.
+    const answer = raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, unknown>) : null;
+    const annotations = readAnnotations(answer ? answer.comments : raw, {
       pageOfImage,
       questionNumbers: items.map((q) => q.number),
-      scrub: (text) => scrubOutput(text, forbiddenNames).text.split(student.pseudonym).join("").trim(),
+      scrub,
     });
     if (annotations.length === 0) throw new Error("The AI returned no usable comments for this paper. Try again.");
-    savePaperAnnotations(submission.id, annotations);
-    return { submissionId: submission.id, count: annotations.length };
+    const summary = answer && strands.length > 0 ? readSummary(answer, strands, scrub) : null;
+    // Written again, the summary is replaced with the comments (or removed with them).
+    savePaperAnnotations(submission.id, annotations, summary);
+    return { submissionId: submission.id, count: annotations.length, summary: summary !== null };
   } finally {
     running().delete(submissionId);
   }

@@ -1,6 +1,8 @@
 import Link from "next/link";
 
 import { Breadcrumb } from "@/app/_components/Breadcrumb";
+import { LookHeader } from "@/app/_components/LookHeader";
+import { LOOK_PILL } from "@/lib/look";
 import { classLabel } from "@/lib/assessment/course";
 import {
   getClass,
@@ -99,7 +101,18 @@ export default async function TargetsPage({
 
   return (
     <div className="space-y-8">
-      <header>
+      <LookHeader
+        eyebrow={`Targets · ${scopeLabel}`}
+        title={mathsScope ? "Learning targets to focus on" : "What to teach next"}
+      >
+        <Link href="/targets/library" className={LOOK_PILL}>
+          Learning targets{pendingTargets > 0 ? ` (${pendingTargets} to approve)` : ""}
+        </Link>
+        <Link href="/targets/mistakes" className={LOOK_PILL}>
+          Kinds of mistake
+        </Link>
+      </LookHeader>
+      <header className="look-hide">
         <Breadcrumb
           items={[
             { label: "Targets" },
@@ -188,7 +201,7 @@ export default async function TargetsPage({
       </form>
 
       {mistakeTrends && (
-        <section>
+        <section className="look-panel">
           <h2 className="text-2xl font-semibold">
             {single ? "Kinds of mistake across tasks" : "Kinds of mistake across the class"}
           </h2>
@@ -240,7 +253,7 @@ export default async function TargetsPage({
       <>
       <MatchMistakesPanel remaining={trends.unmatched} />
 
-      <section>
+      <section className="look-panel">
         <h2 className="text-2xl font-semibold">
           {single ? "Focus targets" : "Focus targets for the class"}
         </h2>
@@ -314,7 +327,7 @@ export default async function TargetsPage({
         </div>
       </section>
 
-      <section className="print:hidden">
+      <section className="look-panel print:hidden">
         <h2 className="text-2xl font-semibold">Suggested targets</h2>
         <p className="mt-1 max-w-[68ch] text-[15px] text-slate-700">
           Mistakes in earlier-years maths that no target describes. Until you decide, they do not count in the

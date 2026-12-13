@@ -39,7 +39,7 @@ export function DpSetup({ assessment }: { assessment: AssessmentRow }) {
       />
 
       {/* Paper + markscheme uploads */}
-      <section id="setup-files" className="mt-8 scroll-mt-4">
+      <section id="setup-files" className="look-panel mt-8 scroll-mt-4">
         <h2 className="text-lg font-semibold text-slate-900">Paper &amp; markscheme</h2>
         <p className="mt-1 text-sm text-slate-600">
           Upload the exam paper and the official markscheme as separate files (PDF or .docx).
@@ -84,7 +84,7 @@ export function DpSetup({ assessment }: { assessment: AssessmentRow }) {
       </section>
 
       {/* Learning targets */}
-      <section className="mt-10">
+      <section className="look-panel mt-10">
         <h2 className="text-lg font-semibold text-slate-900">Learning targets (cover page)</h2>
         <p className="mt-1 text-sm text-slate-600">
           Recommended, not required to activate the assessment.
@@ -101,7 +101,7 @@ export function DpSetup({ assessment }: { assessment: AssessmentRow }) {
       <NewTargetsReview assessment={assessment} />
 
       {/* Grade boundaries */}
-      <section id="setup-boundaries" className="mt-10 scroll-mt-4">
+      <section id="setup-boundaries" className="look-panel mt-10 scroll-mt-4">
         <h2 className="text-lg font-semibold text-slate-900">Grade boundaries</h2>
         <p className="mt-1 text-sm text-slate-600">
           Percentage floor for each grade 1–7. A percentage exactly on a floor belongs to that
@@ -115,7 +115,7 @@ export function DpSetup({ assessment }: { assessment: AssessmentRow }) {
       </section>
 
       {/* Name mask */}
-      <section id="setup-mask" className="mt-10 scroll-mt-4">
+      <section id="setup-mask" className="look-panel mt-10 scroll-mt-4">
         <h2 className="text-lg font-semibold text-slate-900">Name mask</h2>
         <p className="mt-1 text-sm text-slate-600">
           Defines the region blacked out before a scan is sent to the AI — same as MYP scans. Page 1
@@ -148,7 +148,7 @@ export function DpSetup({ assessment }: { assessment: AssessmentRow }) {
       </section>
 
       {/* Report instructions */}
-      <section className="mt-10">
+      <section className="look-panel mt-10">
         <h2 className="text-lg font-semibold text-slate-900">
           Report instructions <span className="text-sm font-normal text-slate-500">(optional)</span>
         </h2>

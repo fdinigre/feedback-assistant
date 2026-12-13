@@ -4,9 +4,12 @@ import type { IllegibleFlag, TranscriptQuestion } from "@/lib/types";
 // A leaf module with no "server-only": the marks strip, the question panel, the
 // grading gate and the dashboard all decide from this, and must agree.
 //
-// Only one thing is the teacher's job before grading: a part the AI could not read,
-// which it writes as "[?]" in the line and flags. That is orange everywhere and
-// grading waits for it.
+// One thing is flagged for the teacher: a part the AI could not read, even on its
+// closer second look (lib/pipeline/reread.ts), which it writes as "[?]" in the line.
+// That is orange everywhere. Since December 2026 grading no longer waits for it:
+// the paper is marked on what could be read, and the question stays orange so the
+// teacher checks whether the unread part changes the mark. The names below
+// ("blocks", "needs check") date from when it did hold grading up.
 //
 // Everything else the AI was unsure of is shown lightly as worth a glance and never
 // holds anything up: a line it read with low confidence, and — far more common — a

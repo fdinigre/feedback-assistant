@@ -13,6 +13,7 @@ import {
   listClassPlanEntries,
   listStudents,
   listSubmissions,
+  listGradings,
   listTranscripts,
   getStudentShown,
 } from "@/lib/db/queries";
@@ -34,9 +35,19 @@ export type NeedsAttentionItem = {
 
 function countUnresolvedIllegible(submissionId: number): number {
   const transcripts = listTranscripts(submissionId);
+  // A question whose final points the teacher has set is one she has looked at and
+  // decided: the part nobody could read no longer needs her there.
+  const decided = new Set(
+    listGradings(submissionId)
+      .filter((g) => typeof (g.content as { finalPoints?: unknown }).finalPoints === "number")
+      .map((g) => g.question_id)
+  );
   let count = 0;
-  // Only what grading waits for: an unreadable "[?]" still open on a line in the answer.
-  for (const t of transcripts) count += blockingFlags(t.content).length;
+  // An unreadable "[?]" still open on a line in the answer: marked without it, so worth checking.
+  for (const t of transcripts) {
+    if (decided.has(t.question_id)) continue;
+    count += blockingFlags(t.content).length;
+  }
   return count;
 }
 
@@ -58,6 +69,9 @@ export function getNeedsAttentionItems(): NeedsAttentionItem[] {
 
     const submissions = listSubmissions(assessment.id);
     const duplicateIds = findDuplicateSubmissionIds(submissions);
+    // One line for the whole assessment, not one per paper: these no longer hold
+    // marking up, so they are something to look at, not eighteen separate jobs.
+    const unread: { papers: number; parts: number; first: number | null } = { papers: 0, parts: 0, first: null };
 
     for (const s of submissions) {
       if (s.status === "absent") continue;
@@ -80,15 +94,13 @@ export function getNeedsAttentionItems(): NeedsAttentionItem[] {
         });
       }
 
-      const unresolvedCount = countUnresolvedIllegible(s.id);
+      // A paper whose report is approved has been through the teacher's hands
+      // from end to end; it is not asked about again.
+      const unresolvedCount = s.status === "reviewed" ? 0 : countUnresolvedIllegible(s.id);
       if (unresolvedCount > 0) {
-        items.push({
-          id: `illegible-${s.id}`,
-          text: `${student?.name ?? "A submission"} has ${unresolvedCount} unresolved illegible flag${
-            unresolvedCount === 1 ? "" : "s"
-          } in "${assessment.title}"`,
-          href: `/submissions/${s.id}`,
-        });
+        unread.papers++;
+        unread.parts += unresolvedCount;
+        unread.first ??= s.id;
       }
 
       if (s.status === "graded") {
@@ -101,6 +113,17 @@ export function getNeedsAttentionItems(): NeedsAttentionItem[] {
           });
         }
       }
+    }
+
+    if (unread.first !== null) {
+      items.push({
+        id: `illegible-${assessment.id}`,
+        text:
+          `"${assessment.title}": ${unread.papers} paper${unread.papers === 1 ? " has" : "s have"} ` +
+          `${unread.parts} part${unread.parts === 1 ? "" : "s"} the app could not read. ` +
+          `Marking goes ahead without ${unread.parts === 1 ? "it" : "them"} — check those marks`,
+        href: `/submissions/${unread.first}`,
+      });
     }
   }
 

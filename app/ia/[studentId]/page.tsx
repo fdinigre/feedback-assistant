@@ -11,9 +11,9 @@ import { UploadAndOutputsClient } from "./_components/UploadAndOutputsClient";
 import { parseRubricItems } from "@/lib/ia/rubric-items";
 import { iaSchemeForStudent, type IaSchemeInfo } from "@/lib/ia/scheme";
 import { locateTargets, type LocatedTarget } from "@/lib/ia/draft-view";
-import { feedbackTargets } from "@/lib/ia/feedback-targets";
-import { injectNameDraftFeedback } from "@/lib/ia/render";
-import type { IaCalibrationReview, IaDraftFeedback } from "@/lib/types";
+import { feedbackTargets, finalTargets } from "@/lib/ia/feedback-targets";
+import { injectNameDraftFeedback, injectNameFinalMarks } from "@/lib/ia/render";
+import type { IaCalibrationReview, IaDraftFeedback, IaFinalMarks } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
 
@@ -62,6 +62,20 @@ export default async function ExplorationPage({
     }
   }
 
+  // The same for the latest final: its pages, with the evidence for each mark located.
+  let finalView: { documentId: number; pageCount: number; located: Record<string, LocatedTarget> } | null = null;
+  const finalDoc = documents.find((d) => d.kind === "final");
+  if (finalDoc?.file_path && path.extname(finalDoc.file_path).toLowerCase() === ".pdf" && fs.existsSync(finalDoc.file_path)) {
+    try {
+      const latestMarks = outputs.find((o) => o.kind === "final_marks");
+      const marks = latestMarks ? injectNameFinalMarks(latestMarks.content as IaFinalMarks, student.name, student.pseudonym) : null;
+      const { pageCount, located } = locateTargets(fs.readFileSync(finalDoc.file_path), finalTargets(marks));
+      finalView = { documentId: finalDoc.id, pageCount, located };
+    } catch {
+      // an unreadable PDF: the marks still show, without the viewer
+    }
+  }
+
   // Previous / next student, in the same order as the class roster on the IA page.
   const classmates = cls ? listStudentsShown(cls.id) : [];
   const at = classmates.findIndex((s) => s.id === studentId);
@@ -105,14 +119,14 @@ export default async function ExplorationPage({
         )}
       </div>
 
-      <section>
+      <section className="look-panel">
         <h2 className="text-lg font-medium">Topic</h2>
         <div className="mt-2">
           <TopicForm key={exploration.topic ?? ""} studentId={studentId} topic={exploration.topic} />
         </div>
       </section>
 
-      <section>
+      <section className="look-panel">
         <h2 className="text-lg font-medium">Milestones</h2>
         <div className="mt-2">
           <MilestoneList studentId={studentId} doneMap={doneMap} deadlineMap={deadlineMap} />
@@ -132,6 +146,7 @@ export default async function ExplorationPage({
         outputs={outputs}
         rubric={rubric}
         draftView={draftView}
+        finalView={finalView}
         itemMeanings={getIaItemMeanings()}
         teacherMarking={exploration.teacher_marking ?? ""}
         calibrationReview={parseReview(exploration.calibration_review)}

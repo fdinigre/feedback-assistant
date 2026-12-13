@@ -26,8 +26,14 @@ export function buildAnnotatePrompt(args: {
   levelBlock: string;
   /** The teacher's own instructions for this assessment's feedback, if any. */
   teacherInstructions: string | null;
+  /**
+   * For a Criterion B or D paper: the strands and what to write about them
+   * (summaryPromptBlock). Left out, the prompt and the answer are as they always were.
+   */
+  summaryBlock?: string | null;
 }): string {
   const { pseudonym, assessmentTitle, subjectNoun, imageCount, questions, levelBlock, teacherInstructions } = args;
+  const summaryBlock = args.summaryBlock?.trim() || null;
   const questionBlock = questions
     .map(
       (q) =>
@@ -52,13 +58,14 @@ ${levelBlock}
 ${teacherInstructions?.trim() ? `\nTHE TEACHER'S OWN INSTRUCTIONS FOR FEEDBACK ON THIS ASSESSMENT (follow them where they apply to short margin comments):\n${teacherInstructions.trim()}\n` : ""}
 RULES FOR THE COMMENTS:
 1. One comment per question listed above, in the same order. Add a SECOND comment for a question only when the
-   answer has both something done well that is worth naming and something separate to fix.
+   answer has both something done well that is worth naming and something separate that fell short.
 2. "kind" is one of:
    - "ok": the answer is right. The comment is a few words: "Correct.", "Clear working.", "Correct with reasons.",
      or names what was good ("Excellent: both limits of the model named.").
-   - "improve": acceptable or partly right, but it could be sharper or something is missing. Say what to add.
-   - "wrong": an error, a misreading, or a required part that is not there. Say what is wrong and what the right
-     idea is.
+   - "improve": acceptable or partly right, but it could have been sharper or something was missing. Say what
+     was missing.
+   - "wrong": an error, a misreading, or a required part that is not there. Say what was wrong and what the
+     right idea was.
 3. Write to the student as "you", in plain words, as a teacher would write by hand. At most 8 words for "ok";
    at most 40 words for "improve" and "wrong", and shorter is better. Use the actual numbers and words from the
    student's work and the marker's reason, so the comment could only be about this answer.
@@ -67,21 +74,39 @@ RULES FOR THE COMMENTS:
 5. Say only what the marker's reason supports. If the reason is missing or says the teacher marked by hand, judge
    from the student's work and the mark: full marks is "ok" with "Correct."; otherwise say only what is plainly
    missing or wrong, and nothing you are unsure of.
-6. A blank question gets one "wrong" comment saying, in a few words, what was asked for (e.g. "Not attempted:
+6. THE PAPER IS FINISHED. The student cannot change this answer, so never tell them to do something to it: no
+   instructions such as "Add the means", "Compare the ranges", "Say what is the same", "Remove 38 and
+   recalculate". Say what the answer did or did not do, and what it should have done, in the past tense:
+   "You disagreed but gave no numbers. The means (14.9 and 14.6) and the modes (12 and 15) were needed, and
+   that the outlier 38 pulled Player One's mean up." Where the same thing will matter on later work, and only
+   then, you may end with a few words for next time ("Next time, back a claim with numbers."). Do not put a
+   "next time" on every comment.
+7. A blank question gets one "wrong" comment saying, in a few words, what was asked for (e.g. "Not attempted:
    the median class was needed.").
 
 RULES FOR THE POSITION:
-7. "page" is the number of the image (1 to ${imageCount}) that holds the student's answer to that question.
-8. "y" is how far down that page the student's OWN WRITING for that question begins: 0 is the top edge of the
+8. "page" is the number of the image (1 to ${imageCount}) that holds the student's answer to that question.
+9. "y" is how far down that page the student's OWN WRITING for that question begins: 0 is the top edge of the
    page, 1 is the bottom edge, 0.5 is the middle. Give two decimals. Look at the image itself: find the printed
    question, then the handwriting or typed answer under it, and give the height of its first line. For a blank
    question, give the height of the empty answer space.
-9. Two comments for the same question share the same page and y.
-10. Comments on one page must come in order down the page: a later question on the same page never has a smaller y.
+10. Two comments for the same question share the same page and y.
+11. Comments on one page must come in order down the page: a later question on the same page never has a smaller y.
+${
+  summaryBlock
+    ? `
+${summaryBlock}
 
+Return ONLY strict JSON, one object exactly:
+{ "comments": [ { "questionNumber": "<string>", "page": <integer>, "y": <number 0 to 1>, "kind": "ok" | "improve" | "wrong", "comment": "<string>" } ],
+  "strands": [ { "key": "<the key in square brackets, e.g. d-i>", "why": "<string>" } ],
+  "overall": "<string>" }
+No prose, no code fences — just the JSON object.`
+    : `
 Return ONLY strict JSON: an array of objects, each exactly:
 { "questionNumber": "<string>", "page": <integer>, "y": <number 0 to 1>, "kind": "ok" | "improve" | "wrong", "comment": "<string>" }
-No prose, no code fences — just the JSON array.`;
+No prose, no code fences — just the JSON array.`
+}`;
 }
 
 const KINDS: AnnotationKind[] = ["ok", "improve", "wrong"];

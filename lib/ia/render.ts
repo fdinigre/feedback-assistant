@@ -77,6 +77,10 @@ export function injectNameDraftFeedback(
     ...(fb.generatedAt !== undefined ? { generatedAt: fb.generatedAt } : {}),
     ...(fb.mathCheckedAtGeneration !== undefined ? { mathCheckedAtGeneration: fb.mathCheckedAtGeneration } : {}),
     ...(fb.studentFeedbackAt ? { studentFeedbackAt: fb.studentFeedbackAt } : {}),
+    ...(fb.studentMerges
+      ? { studentMerges: fb.studentMerges.map((g) => ({ ...g, comment: injectName(g.comment, studentName, pseudonym) })) }
+      : {}),
+    ...(fb.studentMergesAt ? { studentMergesAt: fb.studentMergesAt } : {}),
   };
 }
 
@@ -90,8 +94,10 @@ function injectNameCriterionMark(
     proposed: c.proposed,
     final: c.final,
     evidence: c.evidence.map((e) => ({
+      ...e, // removed, own and a drawn box ride along
       quote: injectName(e.quote, studentName, pseudonym),
       location: injectName(e.location, studentName, pseudonym),
+      ...(e.why ? { why: injectName(e.why, studentName, pseudonym) } : {}),
     })),
     justification: injectName(c.justification, studentName, pseudonym),
   };
@@ -103,6 +109,9 @@ export function injectNameFinalMarks(
   pseudonym?: string
 ): IaFinalMarks {
   return {
+    // The math recheck and the follow-up ride along untouched: the screen shows
+    // them and saves them back with the marks.
+    ...marks,
     total: marks.total,
     criteria: marks.criteria.map((c) => injectNameCriterionMark(c, studentName, pseudonym)),
     toddleComment: marks.toddleComment

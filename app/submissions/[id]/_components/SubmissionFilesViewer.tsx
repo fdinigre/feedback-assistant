@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import type { FileTab, SheetCell } from "@/lib/intake/file-tabs";
-import { PageViewer } from "./PageViewer";
+import { PageViewer, type PageDraw } from "./PageViewer";
 
 function columnLetter(n: number): string {
   let s = "";
@@ -19,17 +19,22 @@ export function SubmissionFilesViewer({
   pageCount,
   scratchPages,
   tabs,
+  draw,
 }: {
   submissionId: number;
   pageCount: number | null;
   scratchPages: number[] | null;
   tabs: FileTab[];
+  /** Set while the teacher is drawing a box on a page; the file holding that page is shown. */
+  draw?: PageDraw | null;
 }) {
   const [active, setActive] = useState(tabs[0]?.key ?? "");
   if (tabs.length <= 1 && (tabs.length === 0 || tabs[0].kind === "pages")) {
-    return <PageViewer submissionId={submissionId} pageCount={pageCount} scratchPages={scratchPages} />;
+    return <PageViewer submissionId={submissionId} pageCount={pageCount} scratchPages={scratchPages} draw={draw} />;
   }
-  const tab = tabs.find((t) => t.key === active) ?? tabs[0];
+  // A box is drawn on one page: show the file that page is in, whichever tab was open.
+  const drawTab = draw ? tabs.find((t) => t.kind === "pages" && t.pages.includes(draw.page)) : undefined;
+  const tab = drawTab ?? tabs.find((t) => t.key === active) ?? tabs[0];
 
   return (
     <div className="flex h-full min-h-0 flex-col gap-2">
@@ -60,6 +65,7 @@ export function SubmissionFilesViewer({
             pageCount={pageCount}
             pages={tab.pages}
             scratchPages={scratchPages}
+            draw={draw}
           />
         )}
         {tab.kind === "html" && (

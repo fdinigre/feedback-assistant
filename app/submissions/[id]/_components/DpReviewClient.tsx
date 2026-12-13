@@ -34,6 +34,7 @@ import type { SubmissionNav } from "@/lib/submissions/nav";
 import type { DpGradingRow } from "@/lib/submissions/dp-grading";
 import { Breadcrumb } from "@/app/_components/Breadcrumb";
 import { SubmissionFilesViewer } from "./SubmissionFilesViewer";
+import { ReadFromPage, type ReadTarget } from "./ReadFromPage";
 import type { FileTab } from "@/lib/intake/file-tabs";
 import { DpQuestionPanel } from "./DpQuestionPanel";
 import { DpMarksSummary } from "./DpMarksSummary";
@@ -250,6 +251,8 @@ export function DpReviewClient({
 
   // Transcript edits save themselves a moment after the last change.
   const autosave = useTranscriptAutosave(submission.id, transcriptMap);
+  // Reading one question's answer from another page: the page (and box) being pointed at.
+  const [readTarget, setReadTarget] = useState<ReadTarget | null>(null);
   /** Applies an edit to one question's transcript and queues it to save. */
   function editTranscript(questionId: number, edit: (t: TranscriptQuestion) => TranscriptQuestion) {
     autosave.markDirty(questionId);
@@ -510,7 +513,7 @@ export function DpReviewClient({
           : transcripts.length === 0
           ? "Next: have the app read this paper."
           : dpGradings.length === 0
-            ? "Next: check anything it could not read below, then have the app mark it."
+            ? "Next: have the app mark it. Parts it could not read are flagged below to check afterwards; they no longer hold marking up."
             : !sections
               ? "Next: check the marks below, then have the app write the report."
               : reportStatus === "approved"
@@ -580,6 +583,15 @@ export function DpReviewClient({
             pageCount={submission.page_count}
             scratchPages={submission.scratch_pages}
             tabs={fileTabs}
+            draw={
+              readTarget
+                ? {
+                    page: readTarget.page,
+                    rect: readTarget.rect,
+                    onRect: (rect) => setReadTarget({ ...readTarget, rect }),
+                  }
+                : null
+            }
           />
         </div>
 
@@ -632,6 +644,17 @@ export function DpReviewClient({
                     differences={differencesByQuestionId.get(q.id) ?? []}
                     settlingParts={settling}
                     onSettleDifference={settleDifference}
+                  />
+                  <ReadFromPage
+                    submissionId={submission.id}
+                    questionId={q.id}
+                    questionNumber={q.number}
+                    pageCount={submission.page_count ?? 0}
+                    transcript={transcriptMap[q.id] ?? null}
+                    target={readTarget}
+                    onTarget={setReadTarget}
+                    onContent={(content) => setTranscriptMap((m) => ({ ...m, [q.id]: content }))}
+                                      marking={running === "grade"}
                   />
                   </div>
                 ))}

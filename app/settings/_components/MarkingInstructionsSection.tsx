@@ -66,7 +66,7 @@ export function MarkingInstructionsSection({
   }
 
   return (
-    <section>
+    <section className="look-panel">
       <h2 className="text-lg font-medium">Marking instructions</h2>
       <p className="mt-1 text-sm text-slate-600">
         Standing corrections the grader applies to every run — the same notes you can add from a

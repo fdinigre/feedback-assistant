@@ -42,7 +42,7 @@ export function MistakesOverview({ assessmentId, data }: { assessmentId: number;
 
   if (data.sortedPapers === 0) {
     return (
-      <section className="mt-8 rounded-lg border border-slate-200 bg-white p-5">
+      <section className="look-panel mt-8 rounded-lg border border-slate-200 bg-white p-5">
         <h2 className="text-lg font-semibold text-slate-900">Mistakes in this assessment</h2>
         <p className="mt-1 text-sm text-slate-600">
           Not sorted yet. Run &ldquo;Mistakes&rdquo; (stage 4) on the{" "}

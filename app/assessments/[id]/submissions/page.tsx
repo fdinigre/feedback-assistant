@@ -21,11 +21,14 @@ import {
 import type { StudentRow, SubmissionRow, SubmissionStatus } from "@/lib/types";
 import {
   findDuplicateSubmissionIds,
+  isPageCountWarning,
+  isSettledWarning,
   warningsWithoutMissingNameMask,
 } from "@/lib/intake/batch";
 import { Breadcrumb } from "@/app/_components/Breadcrumb";
+import { LookStats } from "@/app/_components/LookStats";
 import { warningFix } from "@/lib/intake/warning-fix";
-import { addPaperlessAction, assignStudent, markAbsent, saveScratchPages, undoAbsent } from "./actions";
+import { acceptPageCountAction, addPaperlessAction, assignStudent, markAbsent, saveScratchPages, undoAbsent } from "./actions";
 import { DpSubmissionPipeline } from "./_components/DpSubmissionPipeline";
 import { RunAllPipeline, type BatchItem } from "./_components/RunAllPipeline";
 import { isFmTest, isProject } from "@/lib/assessment/course";
@@ -209,7 +212,46 @@ export default async function SubmissionsPage({
         </p>
       )}
 
-      <section id="upload" className="mt-8 scroll-mt-4">
+      {/* New look only: where the class is, before the long page below. */}
+      {(() => {
+        const count = (...statuses: SubmissionStatus[]) =>
+          submissions.filter((sub) => statuses.includes(sub.status)).length;
+        const papers = submissions.length - count("absent");
+        const reviewed = count("reviewed");
+        return (
+          <LookStats
+            className="mt-6"
+            stats={[
+              {
+                label: "Papers",
+                value: String(papers),
+                note: `${count("absent")} absent`,
+                tone: "navy",
+              },
+              {
+                label: "Still to mark",
+                value: String(count("uploaded", "assigned", "transcribed")),
+                note: "not graded yet",
+                tone: "amber",
+              },
+              {
+                label: "To review",
+                value: String(count("graded")),
+                note: "graded, waiting for your check",
+                tone: "blue",
+              },
+              {
+                label: "Reviewed",
+                value: papers === 0 ? "–" : `${Math.round((100 * reviewed) / papers)}%`,
+                note: `${reviewed} of ${papers} papers`,
+                tone: "teal",
+              },
+            ]}
+          />
+        );
+      })()}
+
+      <section id="upload" className="look-panel mt-8 scroll-mt-4">
         <h2 className="text-lg font-semibold">Upload submissions</h2>
         <form
           action="/api/intake/upload"
@@ -285,7 +327,7 @@ export default async function SubmissionsPage({
       </section>
 
       {/* Anchored: "no student assigned" on a review page links here. */}
-      <section id="assignment" className="mt-10 scroll-mt-4">
+      <section id="assignment" className="look-panel mt-10 scroll-mt-4">
         <h2 className="text-lg font-semibold">Assignment</h2>
         {pdfSubmissions.length === 0 ? (
           <p className="mt-2 text-sm text-slate-500">No PDFs uploaded yet.</p>
@@ -343,15 +385,29 @@ export default async function SubmissionsPage({
                       {visibleWarnings(s.warnings).map((w) => {
                         const fix = warningFix(w, assessmentId, s.id);
                         return (
-                          <p
+                          <div
                             key={w}
-                            className="mt-2 rounded bg-amber-50 border border-amber-200 px-2 py-1 text-sm text-amber-800"
+                            className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 rounded bg-amber-50 border border-amber-200 px-2 py-1 text-sm text-amber-800"
                           >
-                            {w}{" "}
-                            <Link href={fix.href} className="font-medium underline underline-offset-2">
-                              {fix.label}
-                            </Link>
-                          </p>
+                            <p>
+                              {w}{" "}
+                              <Link href={fix.href} className="font-medium underline underline-offset-2">
+                                {fix.label}
+                              </Link>
+                            </p>
+                            {/* A paper can simply be longer than the others. Saying so clears
+                                the warning, and the paper folds away with the rest. */}
+                            {isPageCountWarning(w) && (
+                              <form action={acceptPageCountAction.bind(null, s.id)} className="ml-auto">
+                                <SubmitButton
+                                  pendingLabel="Saving…"
+                                  className="rounded-md border border-amber-300 bg-white px-2.5 py-1 text-sm font-medium text-amber-900 hover:bg-amber-100"
+                                >
+                                  It&rsquo;s fine
+                                </SubmitButton>
+                              </form>
+                            )}
+                          </div>
                         );
                       })}
 
@@ -438,10 +494,12 @@ export default async function SubmissionsPage({
             };
             // A paper matched to its student needs nothing more here: those fold away, and
             // what still needs a hand (no student, a duplicate, a warning) stays in view.
+            // A note that a name was already replaced asks for nothing, so it does not
+            // keep a paper out; it still shows on the paper's card and its review page.
             const needsHand = (s: (typeof pdfSubmissions)[number]) =>
               s.student_id === null ||
               duplicateIds.has(s.id) ||
-              visibleWarnings(s.warnings).length > 0 ||
+              visibleWarnings(s.warnings).some((w) => !isSettledWarning(w)) ||
               (failedFor === s.id && failedUploads.length > 0);
             const open = pdfSubmissions.filter(needsHand);
             const settled = pdfSubmissions.filter((s) => !needsHand(s));
@@ -466,7 +524,7 @@ export default async function SubmissionsPage({
       </section>
 
       {/* Anchored: the "marked absent" notice on a review page links here, to undo it. */}
-      <section id="absent" className="mt-10 scroll-mt-4">
+      <section id="absent" className="look-panel mt-10 scroll-mt-4">
         <h2 className="text-lg font-semibold">Absent students</h2>
         <p className="mt-1 text-sm text-slate-500">
           Students with no submission for this assessment. Marking absent excludes them from batch
@@ -726,6 +784,15 @@ export default async function SubmissionsPage({
                 title="A Word document with each student's Toddle comment on its own page, without grades"
               >
                 Toddle comments, one student per page (Word)
+              </a>
+            )}
+            {reportCount > 0 && (
+              <a
+                href={`/api/export/assessment/${assessment.id}/practice-prompts`}
+                className="rounded-md px-3 py-2 text-sm text-slate-800 hover:bg-slate-100"
+                title="Every student's Ask AI for practice prompt in one document. The prompts are no longer in the Toddle comments document."
+              >
+                Practice prompts, all students (one document)
               </a>
             )}
               </div>

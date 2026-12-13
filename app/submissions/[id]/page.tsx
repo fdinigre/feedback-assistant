@@ -27,6 +27,8 @@ import { submissionFileTabs } from "@/lib/intake/file-tabs";
 import { MarkingNotes } from "./_components/MarkingNotes";
 import { AnnotatedPaperPanel } from "./_components/AnnotatedPaperPanel";
 import { annotateBlock } from "@/lib/pipeline/annotate";
+import { summaryView } from "@/lib/annotate/summary";
+import { strandRowsFor } from "@/lib/annotate/summary-data";
 
 export const dynamic = "force-dynamic";
 
@@ -161,6 +163,7 @@ export default async function SubmissionReviewPage({
     );
   }
 
+  const savedAnnotations = getPaperAnnotations(submission.id);
   return (
     <div className="space-y-4">
       <MarkingNotes
@@ -186,7 +189,10 @@ export default async function SubmissionReviewPage({
       <AnnotatedPaperPanel
         submissionId={submission.id}
         pageCount={submission.page_count ?? 0}
-        initial={getPaperAnnotations(submission.id)?.annotations ?? null}
+        initial={savedAnnotations?.annotations ?? null}
+        initialSummary={
+          savedAnnotations?.summary ? summaryView(strandRowsFor(assessment.id, submission.id), savedAnnotations.summary) : null
+        }
         blocked={annotateBlock(assessment, submission)}
       />
     </div>

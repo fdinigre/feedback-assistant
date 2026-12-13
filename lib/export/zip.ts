@@ -28,8 +28,24 @@ function crc32(buf: Buffer): number {
   return (c ^ 0xffffffff) >>> 0;
 }
 
-/** Builds a ZIP archive (STORE method) from the given entries. */
-export function createZip(entries: ZipEntry[]): Buffer {
+/**
+ * A moment as ZIP stores it: local clock time, to two seconds, from 1980 on.
+ * Every file used to carry a zero here, which a Mac shows as "1 Jan 1980".
+ */
+function dosDateTime(at: Date): { time: number; date: number } {
+  const year = Math.min(Math.max(at.getFullYear(), 1980), 2107);
+  return {
+    time: (at.getHours() << 11) | (at.getMinutes() << 5) | (at.getSeconds() >> 1),
+    date: ((year - 1980) << 9) | ((at.getMonth() + 1) << 5) | at.getDate(),
+  };
+}
+
+/**
+ * Builds a ZIP archive (STORE method) from the given entries. Each file is dated
+ * `at` — now, unless told otherwise — so what is unzipped shows when it was made.
+ */
+export function createZip(entries: ZipEntry[], at: Date = new Date()): Buffer {
+  const stamp = dosDateTime(at);
   const fileParts: Buffer[] = [];
   const centralParts: Buffer[] = [];
   let offset = 0;
@@ -46,8 +62,8 @@ export function createZip(entries: ZipEntry[]): Buffer {
     local.writeUInt16LE(20, 4); // version needed
     local.writeUInt16LE(flags, 6);
     local.writeUInt16LE(0, 8); // method 0 = stored
-    local.writeUInt16LE(0, 10); // mod time
-    local.writeUInt16LE(0x21, 12); // mod date (1980-01-01 is 0x21)
+    local.writeUInt16LE(stamp.time, 10); // mod time
+    local.writeUInt16LE(stamp.date, 12); // mod date
     local.writeUInt32LE(crc, 14);
     local.writeUInt32LE(size, 18); // compressed size
     local.writeUInt32LE(size, 22); // uncompressed size
@@ -61,8 +77,8 @@ export function createZip(entries: ZipEntry[]): Buffer {
     central.writeUInt16LE(20, 6); // version needed
     central.writeUInt16LE(flags, 8);
     central.writeUInt16LE(0, 10); // method
-    central.writeUInt16LE(0, 12); // mod time
-    central.writeUInt16LE(0x21, 14); // mod date
+    central.writeUInt16LE(stamp.time, 12); // mod time
+    central.writeUInt16LE(stamp.date, 14); // mod date
     central.writeUInt32LE(crc, 16);
     central.writeUInt32LE(size, 20);
     central.writeUInt32LE(size, 24);

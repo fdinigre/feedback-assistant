@@ -41,14 +41,17 @@ export const dynamic = "force-dynamic";
 function Section({
   title,
   lede,
+  plain = false,
   children,
 }: {
   title: string;
   lede?: string;
+  /** A row of cards of its own: in the new look it keeps a plain heading, not a panel. */
+  plain?: boolean;
   children: React.ReactNode;
 }) {
   return (
-    <section>
+    <section className={plain ? undefined : "look-panel"}>
       <h2 className="text-2xl font-semibold">{title}</h2>
       {lede && <p className="mt-1 max-w-[62ch] text-[15px] text-slate-700">{lede}</p>}
       <div className="mt-4">{children}</div>
@@ -221,6 +224,7 @@ export default async function StudentProfilePage({
       {dpYears.length > 0 && (
         <Section
           title="Where they are now"
+          plain
           lede={
             dpPriorYears.length === 0
               ? "The work sat this year, out of 7."
@@ -236,6 +240,7 @@ export default async function StudentProfilePage({
       {!isDp && criteria.length > 0 && (
         <Section
           title="Where they are now"
+          plain
           lede={
             priorPeriod
               ? `Every criterion assessed so far, each out of 8. The tick under the track is where they finished ${priorPeriod}.`
@@ -250,7 +255,7 @@ export default async function StudentProfilePage({
               return (
                 <article
                   key={history.criterion}
-                  className="rounded-lg border border-slate-200 bg-white p-5"
+                  className={`look-stat ${isWeakest ? "look-stat-warn " : ""}rounded-lg border border-slate-200 bg-white p-5`}
                 >
                   <p className="font-sans text-xs font-semibold uppercase tracking-wider text-slate-600">
                     Criterion {history.criterion}
@@ -322,6 +327,9 @@ export default async function StudentProfilePage({
 
       {/* What follows is the year, not any one task: things that recur from
           unit to unit. Detail that belongs to one paper is folded away below. */}
+      {/* Paired so the new look can set the two side by side; in the usual look
+          the wrapper only keeps the page's spacing. */}
+      <div className="look-pair space-y-10">
       <Section
         title="Prior knowledge to revisit"
         lede="The basics from earlier years that keep costing marks on more than one task, such as fractions, negative numbers and simple algebra, each as a fixed learning target. A slip on a single task is on that task&rsquo;s page instead."
@@ -343,6 +351,9 @@ export default async function StudentProfilePage({
           <CommonMistakesGrid mistakes={commonMistakes} showQuotes />
         </Section>
       )}
+      </div>
+
+      <div className="look-pair space-y-10">
 
       <Section
         title="Approaches to learning"
@@ -381,6 +392,8 @@ export default async function StudentProfilePage({
           )}
         </div>
       </Section>
+
+      </div>
 
       {/* Belongs to particular tasks and units, so it starts shut: the place
           to look back at a paper, not the picture of the year. */}

@@ -291,7 +291,7 @@ export function DpQuestionPanel({
                 }`}
                 title={
                   stepNeedsCheck(transcript, i)
-                    ? "Part of this line couldn't be read — fix it, or mark it unreadable, before grading."
+                    ? "Part of this line couldn't be read, even on a second look. It is marked without that part — fix the line or mark it unreadable if it could change the mark."
                     : stepIsUncertain(transcript, i)
                       ? "The AI was less sure of this line — worth a glance at the scan, not required."
                       : undefined
@@ -324,8 +324,8 @@ export function DpQuestionPanel({
           </button>
           {transcript.steps.some((_, i) => stepNeedsCheck(transcript, i)) && (
             <p className="text-xs text-amber-700">
-              Orange lines have a part the AI couldn&apos;t read ([?]) — fix it, or mark it unreadable.
-              Grading waits for these.
+              Orange lines have a part the AI couldn&apos;t read ([?]), even on a second, closer look. The
+              paper is marked without that part; check the mark, and fix the line if it could change it.
             </p>
           )}
           {transcript.steps.some((_, i) => stepIsUncertain(transcript, i)) && (
@@ -341,8 +341,8 @@ export function DpQuestionPanel({
               </p>
               <p className="text-xs text-rose-700/80">
                 Fix the line above and its flag clears once no “[?]” is left in it. Or type what it says
-                here, use the line as it is, or mark it unreadable (no credit). Only a line still showing
-                “[?]” holds up grading.
+                here, use the line as it is, or mark it unreadable (no credit). Marking does not wait: a line
+                still showing “[?]” is marked on what could be read, and its question stays flagged to check.
               </p>
               {transcript.illegible.map((flag, i) => {
                 // A line taken out of the answer needs no reading.

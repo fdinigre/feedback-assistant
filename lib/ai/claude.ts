@@ -4,7 +4,15 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { insertAiRequest, updateAiRequestResponse } from "@/lib/db/queries";
+import { getAppSetting, insertAiRequest, updateAiRequestResponse } from "@/lib/db/queries";
+import {
+  CLAUDE_EFFORT_KEY,
+  CLAUDE_MODEL_DEFAULT,
+  CLAUDE_MODEL_KEY,
+  claudeKindOf,
+  parseClaudeEffort,
+  parseClaudeModel,
+} from "@/lib/ai/claude-choice";
 import { nameRegex } from "@/lib/pipeline/guards";
 import type { AccountStatus } from "@/lib/ai/gemini";
 
@@ -130,12 +138,60 @@ export function prepareClaudeWorkspace(imagePaths: string[]): { workspace: strin
   return { workspace, pages };
 }
 
-/** The CLI arguments for one call. Reading is allowed only when there are pages to read, and no folder is added. */
-export function claudeArgs(model: string | undefined, hasImages: boolean): string[] {
+/**
+ * The CLI arguments for one call. Reading is allowed only when there are pages to
+ * read, and no folder is added.
+ *
+ * `light` (the default) starts the command without the things a marking request
+ * never uses: the user's own connectors, skills and commands are not loaded, the
+ * conversation is not saved, and the only tool that exists is Read (none at all
+ * when there are no pages). The command then starts faster and each request
+ * carries less. `light: false` is the plain form used before, kept for a `claude`
+ * too old to know those options (see runClaude).
+ */
+export function claudeArgs(
+  model: string | undefined,
+  hasImages: boolean,
+  opts: { effort?: string; light?: boolean } = {}
+): string[] {
+  const light = opts.light ?? true;
   const args = ["-p", "--output-format", "text"];
+  if (light) {
+    args.push("--strict-mcp-config", "--disable-slash-commands", "--no-session-persistence");
+    args.push("--tools", hasImages ? "Read" : "");
+  }
   if (model) args.push("--model", model);
+  if (light && opts.effort) args.push("--effort", opts.effort);
   if (hasImages) args.push("--allowedTools", "Read");
   return args;
+}
+
+/** The command did not know one of the options it was started with. */
+class UnknownOptionError extends Error {}
+/** The command ran and ended in failure for a reason that is neither sign-in nor a usage limit. */
+class CliFailedError extends Error {}
+
+/**
+ * Whether the lighter options work with the `claude` on this Mac. `plain` is set
+ * once they have been refused, and the plain form is used from then on; `lightOk`
+ * once a request made with them has come back, after which a failure is just a
+ * failure and not a reason to doubt the options.
+ */
+const cliState = globalThis as unknown as { __claudeCli?: { plain?: boolean; lightOk?: boolean } };
+function cli(): { plain?: boolean; lightOk?: boolean } {
+  if (!cliState.__claudeCli) cliState.__claudeCli = {};
+  return cliState.__claudeCli;
+}
+
+/** The model and effort chosen in Settings for this kind of request; undefined leaves it to the command. */
+export function claudeChoiceFor(purpose: string): { model?: string; effort?: string } {
+  const kind = claudeKindOf(purpose);
+  const model = parseClaudeModel(getAppSetting(CLAUDE_MODEL_KEY(kind))) ?? CLAUDE_MODEL_DEFAULT[kind];
+  const effort = parseClaudeEffort(getAppSetting(CLAUDE_EFFORT_KEY(kind)));
+  return {
+    ...(model && model !== "default" ? { model } : {}),
+    ...(effort && effort !== "default" ? { effort } : {}),
+  };
 }
 
 /**
@@ -144,7 +200,7 @@ export function claudeArgs(model: string | undefined, hasImages: boolean): strin
  * locally installed CLI, which authenticates via the user's existing subscription.
  */
 export async function runClaude(opts: RunClaudeOptions): Promise<string> {
-  const { purpose, prompt, imagePaths = [], forbiddenNames, model } = opts;
+  const { purpose, prompt, imagePaths = [], forbiddenNames } = opts;
 
   // 1. PRIVACY GUARD — must run before anything is written to disk or spawned.
   const hitInPrompt = findForbiddenName(prompt, forbiddenNames);
@@ -183,12 +239,14 @@ export async function runClaude(opts: RunClaudeOptions): Promise<string> {
   fs.writeFileSync(promptFile, fullPrompt, "utf-8");
   const aiRequest = insertAiRequest({ purpose, prompt_file: promptFile });
 
-  // 3. Spawn the headless CLI with the prompt on stdin.
-  const args = claudeArgs(model, pages.length > 0);
+  // 3. Spawn the headless CLI with the prompt on stdin. A step that names its own
+  // model keeps it; otherwise the model and effort are the ones chosen in Settings.
+  const choice = claudeChoiceFor(purpose);
+  const model = opts.model ?? choice.model;
 
   const childEnv = cleanClaudeEnv();
 
-  const response = await new Promise<string>((resolve, reject) => {
+  const runCli = (args: string[]) => new Promise<string>((resolve, reject) => {
     const child = spawn(CLAUDE_BIN, args, {
       // Every call, with or without pages: the CLI can read the folder it runs in.
       cwd: workspace,
@@ -238,22 +296,28 @@ export async function runClaude(opts: RunClaudeOptions): Promise<string> {
         // Some CLI errors (e.g. auth failures) are printed on stdout rather than stderr,
         // so surface whichever stream has content.
         const detail = stderr.trim() || stdout.trim() || "(no output)";
+        if (/unknown option|unknown argument|unrecognized option|unexpected argument|error: option|invalid (value|option|argument)|option .* requires|requires --/i.test(detail)) {
+          reject(new UnknownOptionError(detail));
+          return;
+        }
         // Auth/login problems are the common case on a fresh machine — give a clear fix.
         const isAuth = /login|log ?in|auth|oauth|unauthor|credential|session|sign ?in/i.test(detail);
         // A usage limit is not a sign-in problem, and "session limit" used to be
         // reported as one — sending the teacher to sign in again for nothing.
         const isLimit = /usage limit|session limit|rate limit|limit reached|hit your limit|quota|resets? (at|in)\b/i.test(detail);
         const said = detail.replace(/\s+/g, " ").slice(0, 300);
+        if (!isLimit && !isAuth) {
+          reject(new CliFailedError(`AI is unavailable: the 'claude' command failed (exit ${code}). Details: ${detail}`));
+          return;
+        }
         reject(
           new Error(
             isLimit
               ? "Claude's usage limit has been reached on this account, so nothing was read or marked. " +
                 `Try again once it resets, or switch to Gemini in Settings → AI. Claude said: ${said}`
-              : isAuth
-                ? "AI is unavailable: the 'claude' command isn't signed in on this computer. " +
+              : "AI is unavailable: the 'claude' command isn't signed in on this computer. " +
                   "In Terminal, run  ~/.local/bin/claude auth login  and sign in once — then try again, " +
                   `or switch to Gemini in Settings → AI. Everything else works without it. Claude said: ${said}`
-                : `AI is unavailable: the 'claude' command failed (exit ${code}). Details: ${detail}`
           )
         );
         return;
@@ -264,6 +328,34 @@ export async function runClaude(opts: RunClaudeOptions): Promise<string> {
     child.stdin.write(fullPrompt);
     child.stdin.end();
   });
+
+  let response: string;
+  const state = cli();
+  if (state.plain) {
+    response = await runCli(claudeArgs(model, pages.length > 0, { light: false }));
+  } else {
+    try {
+      response = await runCli(claudeArgs(model, pages.length > 0, { effort: choice.effort }));
+      state.lightOk = true;
+    } catch (err) {
+      // A `claude` that does not accept the lighter options fails at once, before
+      // anything is sent. So when the command says an option is unknown — or fails
+      // for no stated reason before the options have ever worked on this Mac — the
+      // request goes again in the plain form used before; if that works, the plain
+      // form is used from then on. The app must never stop marking over an option.
+      const doubtOptions =
+        err instanceof UnknownOptionError || (err instanceof CliFailedError && !state.lightOk);
+      if (!doubtOptions) throw err;
+      try {
+        response = await runCli(claudeArgs(model, pages.length > 0, { light: false }));
+      } catch {
+        throw err instanceof UnknownOptionError
+          ? new Error(`AI is unavailable: the 'claude' command failed. Details: ${err.message}`)
+          : err;
+      }
+      state.plain = true;
+    }
+  }
 
   // 4. Save the response and update the ai_requests row.
   fs.writeFileSync(responseFile, response, "utf-8");

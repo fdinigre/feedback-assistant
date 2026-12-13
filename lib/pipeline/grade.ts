@@ -38,7 +38,6 @@ import type {
   TranscriptQuestion,
 } from "@/lib/types";
 import { getForbiddenNames, scrubOutput } from "@/lib/pipeline/guards";
-import { blockingFlags } from "@/lib/submissions/review-state";
 import { isCrossedOut } from "@/lib/submissions/transcript-edits";
 import { descriptorKey, recordDescriptorChecks, type DescriptorJudgment } from "@/lib/marking/descriptor-checks";
 import { taskDocumentsForGrading } from "@/lib/assessment/task-documents";
@@ -127,8 +126,12 @@ export function renderResolvedTranscript(tq: TranscriptQuestion): string {
         if (flag.resolvedText === "") {
           return `  ${n}. ${step.text}   [UNGRADEABLE illegible segment — earns no credit: ${flag.note}]`;
         }
-        // Still open on a line read in full (an open "[?]" never gets this far):
-        // graded as written, with the reader's doubt beside it.
+        if (step.text.includes("[?]")) {
+          // Marking no longer waits for a part nobody could read (the teacher's
+          // decision of 10 Dec): it is marked on what is there and stays flagged.
+          return `  ${n}. ${step.text}   [PART UNREAD — "[?]" marks what could not be read on the page: ${flag.note}. Do NOT guess what it says. Credit only what the readable part shows. If what is unread could change the mark for this question, say so in the evidence in a sentence starting "UNREAD:"]`;
+        }
+        // Still open on a line read in full: graded as written, with the reader's doubt beside it.
         return `  ${n}. ${step.text}   [low confidence — the reader noted: ${flag.note}]`;
       }
       // Work the student struck through: the grader must never credit it.
@@ -164,21 +167,10 @@ export async function gradeSubmission(submissionId: number): Promise<GradeResult
     throw new Error(`grade: submission ${submissionId} has no transcripts — transcribe first`);
   }
 
-  // ---- Precondition: every illegible flag resolved or explicitly ungradeable ----
-  const unresolved: { questionNumber: string; stepIndex: number; note: string }[] = [];
-  for (const t of transcripts) {
-    // Only an unreadable part still showing "[?]" holds the paper up. A flag on a
-    // line read in full, or on a line taken out of the answer, does not — the same
-    // rule the review screen colours by (lib/submissions/review-state.ts).
-    for (const f of blockingFlags(t.content)) {
-      unresolved.push({
-        questionNumber: t.content.questionNumber,
-        stepIndex: f.stepIndex,
-        note: f.note,
-      });
-    }
-  }
-  if (unresolved.length > 0) throw new UnresolvedFlagsError(unresolved);
+  // Open unreadable parts no longer stop marking (her decision, 10 Dec 2026): they
+  // are often beside the point of the mark. The grader is told exactly which lines
+  // have a part unread (renderResolvedTranscript), and the question stays flagged
+  // on the review page until she settles the line.
 
   const forbiddenNames = getForbiddenNames(student.class_id);
   // The teacher's choice in setup: her solution is the key (as always), or one good answer.
@@ -256,6 +248,33 @@ export async function gradeSubmission(submissionId: number): Promise<GradeResult
     ? undefined
     : pass1Raw.communication;
   const pass1ByNumber = new Map(pass1.map((p) => [String(p.questionNumber).trim(), p]));
+
+  // A criterion judged from its rubric in a call of its own needs only pass 1, so
+  // those calls start now and run while pass 2 does, instead of after it. Criterion
+  // C is left out: in mathematics it is anchored to the Criterion A level, which is
+  // only known once both passes are in. The answers are used in the criteria loop
+  // below, exactly where the calls used to be made.
+  const earlyPriorFinal = new Map(listCriterionLevels(submission.id).map((l) => [l.criterion, l.level_final]));
+  const earlyLevels = new Map<Criterion, Promise<{ proposed: number; conservative: number }>>();
+  for (const criterion of criteria) {
+    if (criterion === "C" || (criterion === "A" && usesLevelThresholds(assessment))) continue;
+    const judging = judgeLevelInOwnCall({
+      submissionId: submission.id,
+      assessmentId: assessment.id,
+      criterion,
+      pseudonym: student.pseudonym,
+      items,
+      pass1,
+      taskDocuments,
+      subjectKey,
+      aLevelAnchor: null,
+      priorFinal: earlyPriorFinal.get(criterion) ?? null,
+      forbiddenNames,
+    });
+    // Awaited below; until then a failure must not count as unhandled.
+    judging.catch(() => {});
+    earlyLevels.set(criterion, judging);
+  }
 
   // ===================== PASS 2 — conservative second marker ====================
   const pass2 = await runClaudeJson<Pass2Item[]>({
@@ -409,7 +428,7 @@ export async function gradeSubmission(submissionId: number): Promise<GradeResult
     } else {
       // B / D (and C as a fallback if pass 1 didn't return it) — level judged from a
       // rubric with cited evidence in its own call.
-      const levels = await judgeLevelInOwnCall({
+      const levels = await (earlyLevels.get(criterion) ?? judgeLevelInOwnCall({
         submissionId: submission.id,
         assessmentId: assessment.id,
         criterion,
@@ -422,7 +441,7 @@ export async function gradeSubmission(submissionId: number): Promise<GradeResult
         aLevelAnchor: criterion === "C" && wording.mathematics ? aLevelForAnchor : null,
         priorFinal: priorFinalLevel.get(criterion) ?? null,
         forbiddenNames,
-      });
+      }));
       criteriaOut.push({ criterion, ...levels });
     }
   }
@@ -517,10 +536,6 @@ export async function gradeCriterionLevel(
   const gradings = listGradings(submission.id);
   if (gradings.length === 0) throw new Error("This paper isn't graded yet — grade it, and every criterion is judged.");
   const transcripts = listTranscripts(submission.id);
-  const unresolved = transcripts.flatMap((t) =>
-    blockingFlags(t.content).map((f) => ({ questionNumber: t.content.questionNumber, stepIndex: f.stepIndex, note: f.note }))
-  );
-  if (unresolved.length > 0) throw new UnresolvedFlagsError(unresolved);
 
   const questionById = new Map(questionsForStudent(listQuestions(assessment.id), student).map((q) => [q.id, q] as const));
   const items = transcripts

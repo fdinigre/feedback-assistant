@@ -19,12 +19,37 @@ export type TranscriptStep = {
    * made both signals meaningless.
    */
   omitted?: boolean;
+  /**
+   * Read later from another page, or from a box drawn on one, because the teacher
+   * pointed there (lib/pipeline/read-from-page.ts): the page it came from.
+   */
+  fromPage?: number;
+  /**
+   * Such a line the teacher has not kept yet. It is also `omitted` until she does,
+   * so nothing is marked on a reading she has not looked at.
+   */
+  awaitingApproval?: boolean;
 };
 
 export type IllegibleFlag = {
   stepIndex: number;
   note: string;
   resolvedText?: string;
+  /**
+   * Where the unreadable part is, as the first reading placed it: the image it is
+   * on (1 = the first page sent) and its centre as fractions of that image's width
+   * and height. Used to take a closer second look (lib/pipeline/reread.ts).
+   * Optional: transcripts made before the second look have none.
+   */
+  page?: number;
+  x?: number;
+  y?: number;
+  /**
+   * Set when a closer second look read the part the first reading could not:
+   * `first` is the line as it stood, with its "[?]". The line now reads in full,
+   * so it no longer waits for the teacher; it is shown as worth a glance.
+   */
+  reread?: { first: string };
 };
 
 export type TranscriptQuestion = {
@@ -599,6 +624,9 @@ export interface IaEvidence {
   why?: string; // what this quote shows for the criterion, in the rubric's terms (no level numbers)
   kind?: "strength" | "issue"; // an issue is something the author should fix; only issues are highlighted on the student copy
   removed?: boolean; // the teacher took this highlight off: it is left out of the view, the PDFs and the student feedback
+  own?: boolean; // on a final: the teacher added this evidence herself
+  page?: number; // on a final: a box the teacher drew, its page (1-based)
+  box?: [number, number, number, number]; // that box: left, top, right, bottom, as fractions of the page
 }
 
 /**
@@ -635,11 +663,38 @@ export interface IaAuthenticity {
   notes: string[]; // what to look at and why, pseudonymized
 }
 
+/** One thing the draft feedback asked for, and what the final shows was done about it. For the teacher only. */
+export interface IaFollowUpPoint {
+  criterion: string; // a criterion key, or "M" for a point from the math check
+  point: string; // what the draft feedback said
+  status: "fixed" | "partly" | "not_fixed" | "unclear";
+  where?: string; // where in the final the change is (or should have been)
+  note: string; // one sentence on what changed
+}
+
+/**
+ * What became of the draft feedback in the final: a tool for the teacher to decide
+ * whether each level given on the draft stands or has changed. Never shown to the
+ * student and never part of what goes to the moderator.
+ */
+export interface IaFollowUp {
+  points: IaFollowUpPoint[];
+  criteria: { criterion: string; draftLevel: number; verdict: "same" | "higher" | "lower"; why: string }[];
+  madeAt: string; // ISO time
+}
+
 export interface IaFinalMarks {
   criteria: IaCriterionMark[];
   total: number;
   toddleComment?: string; // short, student-facing comment ready for Toddle
   authenticity?: IaAuthenticity;
+  /** The mathematics rechecked on the final (the finals process; absent on marks made before it). */
+  mathCheck?: IaMathCheck;
+  mathCheckError?: string; // the recheck failed; the marks were made without it
+  /** What became of the draft feedback. Teacher only. */
+  followUp?: IaFollowUp;
+  followUpError?: string; // the follow-up failed; the marks were made without it
+  generatedAt?: string; // ISO time the marks were made
 }
 
 /** Whether a rubric checklist statement is true of the draft (negative statements included). */
@@ -700,6 +755,17 @@ export interface IaDraftFeedback {
   generatedAt?: string; // ISO time the criteria were generated
   mathCheckedAtGeneration?: string | null; // checkedAt of the math check the criteria were written with; null = none
   studentFeedbackAt?: string; // ISO time the per-criterion student feedback was last written by the AI
+  /** The comments on the student's copy in the student's wording, those that repeat one point folded into one group. */
+  studentMerges?: IaStudentMerge[];
+  studentMergesAt?: string; // ISO time the comments were last rewritten for the student
+}
+
+/** One comment on the student's copy as the student reads it: one of the tool's comments reworded, or several that repeat one point (lib/ia/merge-comments.ts). */
+export interface IaStudentMerge {
+  /** The comments it stands for: the target id of each, and a hash of its text when the group was made. */
+  members: { id: string; hash: string }[];
+  /** The one comment printed in their place. */
+  comment: string;
 }
 
 export type IaDeadlineRow = {

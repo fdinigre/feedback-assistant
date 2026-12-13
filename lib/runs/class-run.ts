@@ -4,7 +4,7 @@ import "server-only";
 // the page is left or reloaded, the page picks it up again on return, and a second
 // start for the same assessment is refused while one is going.
 
-import { getAssessment } from "@/lib/db/queries";
+import { getAssessment, getReport, getSubmission } from "@/lib/db/queries";
 import { UnresolvedFlagsError } from "@/lib/pipeline/grade";
 import { UnresolvedFlagsError as DpUnresolvedFlagsError } from "@/lib/pipeline/grade-dp";
 import type { RunStage } from "./registry";
@@ -12,18 +12,31 @@ import { runStageForPaper } from "./stage-jobs";
 
 export type RunPhase = "queued" | "working" | "done" | "flags" | "error" | "skipped";
 
+/**
+ * "all" takes each paper as far as it can go in one run: read, then marked, then
+ * its report written, skipping whatever that paper already has. Possible since
+ * marking stopped waiting for unreadable parts (December 2026): nothing between
+ * the steps needs the teacher any more, so she can start it and come back to a
+ * class that is ready to review.
+ */
+export type ClassStage = RunStage | "all";
+
 export type AssessmentRun = {
   assessmentId: number;
   title: string;
-  stage: RunStage;
+  stage: ClassStage;
   items: { submissionId: number; phase: RunPhase; detail: string }[];
   startedAt: string;
   finishedAt?: string;
   stopRequested: boolean;
 };
 
-/** Students worked on at once. Each AI call is its own process; kept modest for subscription limits. */
-const AT_ONCE = 3;
+/**
+ * Students worked on at once. How many AI requests are really in flight is decided
+ * by the one queue every request goes through (lib/ai/queue.ts, set in Settings),
+ * so this only has to be large enough to keep that queue fed.
+ */
+const AT_ONCE = 5;
 
 const store = globalThis as unknown as { __assessmentRuns?: Map<number, AssessmentRun> };
 function runs(): Map<number, AssessmentRun> {
@@ -41,7 +54,7 @@ export function activeAssessmentRuns(): AssessmentRun[] {
 
 export function startAssessmentRun(
   assessmentId: number,
-  stage: RunStage,
+  stage: ClassStage,
   submissionIds: number[]
 ): { run?: AssessmentRun; error?: string } {
   const existing = runs().get(assessmentId);
@@ -69,6 +82,26 @@ export function stopAssessmentRun(assessmentId: number): void {
   if (run && !run.finishedAt) run.stopRequested = true;
 }
 
+/** One paper through every step it still needs, saying which one it is on. */
+async function runEveryStage(run: AssessmentRun, item: AssessmentRun["items"][number]): Promise<void> {
+  const status = () => getSubmission(item.submissionId)?.status;
+  if (status() === "assigned") {
+    item.detail = "Reading…";
+    await runStageForPaper("transcribe", item.submissionId);
+  }
+  if (run.stopRequested) return;
+  if (status() === "transcribed") {
+    item.detail = "Marking…";
+    await runStageForPaper("grade", item.submissionId);
+  }
+  if (run.stopRequested) return;
+  const now = status();
+  if ((now === "graded" || now === "reviewed") && !getReport(item.submissionId)) {
+    item.detail = "Writing the report…";
+    await runStageForPaper("report", item.submissionId);
+  }
+}
+
 async function process(run: AssessmentRun): Promise<void> {
   let next = 0;
   async function worker() {
@@ -76,8 +109,10 @@ async function process(run: AssessmentRun): Promise<void> {
       const item = run.items[next++];
       item.phase = "working";
       try {
-        await runStageForPaper(run.stage, item.submissionId);
+        if (run.stage === "all") await runEveryStage(run, item);
+        else await runStageForPaper(run.stage, item.submissionId);
         item.phase = "done";
+        item.detail = "";
       } catch (err) {
         if (err instanceof UnresolvedFlagsError || err instanceof DpUnresolvedFlagsError) {
           item.phase = "flags";

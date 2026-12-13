@@ -48,7 +48,7 @@ export default async function LearningTargetLibraryPage() {
         </p>
       </div>
 
-      <section>
+      <section className="look-panel">
         <h2 className="text-2xl font-semibold">Waiting for approval</h2>
         {proposed.length === 0 ? (
           <p className="mt-3 rounded-lg border border-dashed border-slate-300 bg-slate-50 p-4 text-sm text-slate-600">
@@ -152,7 +152,7 @@ export default async function LearningTargetLibraryPage() {
       </section>
 
       {[...unitsByCourse.entries()].map(([course, units]) => (
-        <section key={course}>
+        <section key={course} className="look-panel">
           <h2 className="text-2xl font-semibold">{courseLabel(course)}</h2>
           <div className="mt-4 space-y-3">
             {[...units.entries()].map(([unit, rows]) => (

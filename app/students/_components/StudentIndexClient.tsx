@@ -36,7 +36,7 @@ export function StudentIndexClient({ groups }: { groups: ClassGroup[] }) {
       ) : (
         filtered.map((g) => (
           // Open while searching: a hit inside a shut group is a hit you cannot see.
-          <details key={g.classId} open={query.trim() !== ""} className="group">
+          <details key={g.classId} open={query.trim() !== ""} className="look-card group">
             <summary className="cursor-pointer list-none">
               <span className="flex items-baseline gap-2">
                 <span className="text-slate-400 transition group-open:rotate-90">▸</span>

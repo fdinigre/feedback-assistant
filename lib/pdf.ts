@@ -124,3 +124,89 @@ export async function applyNameMask(
     .png()
     .toFile(outPath);
 }
+
+/** A closer look renders at twice the resolution the pages are kept at. */
+const CLOSE_DPI = 300;
+
+/**
+ * Cuts one area out of a page, enlarged, for a second look at handwriting the
+ * first reading could not make out (lib/pipeline/reread.ts).
+ *
+ * `rect` is in fractions of the page. With `pdfPath` the page is drawn again from
+ * the PDF at 300 DPI, so the cut-out carries detail the stored 150 DPI page does
+ * not; any `masks` for the page are blacked out on that drawing BEFORE the area is
+ * cut, exactly as on the stored page. Without `pdfPath` the area is cut from
+ * `pngPath` (the page as it was sent, mask included) and doubled in size.
+ */
+export async function cropPageRegion(opts: {
+  pngPath: string;
+  rect: { left: number; top: number; width: number; height: number };
+  outPath: string;
+  pdfPath?: string | null;
+  pageNumber?: number;
+  masks?: NameMask[];
+}): Promise<void> {
+  const { pngPath, rect, outPath, pdfPath, pageNumber, masks = [] } = opts;
+  let source: Buffer | string = pngPath;
+  let enlarge = 2;
+  if (pdfPath && pageNumber) {
+    const doc = mupdf.Document.openDocument(pdfPath) as mupdf.PDFDocument;
+    const page = doc.loadPage(pageNumber - 1);
+    const scale = CLOSE_DPI / POINTS_PER_INCH;
+    const pixmap = page.toPixmap(mupdf.Matrix.scale(scale, scale), mupdf.ColorSpace.DeviceRGB, false);
+    let image = sharp(Buffer.from(pixmap.asPNG()));
+    const meta = await image.metadata();
+    const fullW = meta.width ?? 0;
+    const fullH = meta.height ?? 0;
+    if (!fullW || !fullH) throw new Error("cropPageRegion: could not draw the page");
+    if (masks.length > 0) {
+      const overlays = masks.map((m) => ({
+        input: {
+          create: {
+            width: Math.max(1, Math.min(fullW, Math.round(m.w * fullW))),
+            height: Math.max(1, Math.min(fullH, Math.round(m.h * fullH))),
+            channels: 4 as const,
+            background: { r: 0, g: 0, b: 0, alpha: 1 },
+          },
+        },
+        left: Math.max(0, Math.round(m.x * fullW)),
+        top: Math.max(0, Math.round(m.y * fullH)),
+      }));
+      image = sharp(await image.composite(overlays).png().toBuffer());
+    }
+    source = await image.png().toBuffer();
+    enlarge = 1;
+  }
+  const base = sharp(source);
+  const meta = await base.metadata();
+  const w = meta.width ?? 0;
+  const h = meta.height ?? 0;
+  if (!w || !h) throw new Error("cropPageRegion: could not read the page image");
+  const left = Math.max(0, Math.min(w - 1, Math.round(rect.left * w)));
+  const top = Math.max(0, Math.min(h - 1, Math.round(rect.top * h)));
+  const width = Math.max(1, Math.min(w - left, Math.round(rect.width * w)));
+  const height = Math.max(1, Math.min(h - top, Math.round(rect.height * h)));
+  const dir = path.dirname(outPath);
+  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+  let cut = base.extract({ left, top, width, height });
+  if (enlarge !== 1) cut = cut.resize({ width: width * enlarge, kernel: "lanczos3" });
+  await cut.png().toFile(outPath);
+}
+
+/**
+ * Whether a page image has nothing on it: no print, no writing — the empty last
+ * side of a booklet. Such a page is not sent to be read; each page sent is one
+ * more image for the reader to go through. Deliberately strict: a page with a
+ * single printed line, a page number or a few pen strokes is NOT blank, and when
+ * the image cannot be measured the page counts as having something on it.
+ */
+export async function pageIsBlank(pngPath: string): Promise<boolean> {
+  try {
+    const { data } = await sharp(pngPath).greyscale().resize({ width: 400 }).raw().toBuffer({ resolveWithObject: true });
+    let dark = 0;
+    for (let i = 0; i < data.length; i++) if (data[i] < 150) dark++;
+    return dark / data.length < 0.0004;
+  } catch {
+    return false;
+  }
+}

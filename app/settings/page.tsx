@@ -1,4 +1,7 @@
 import { HideNamesSection } from "./_components/HideNamesSection";
+import { NewLookSection } from "./_components/NewLookSection";
+import { cookies } from "next/headers";
+import { LOOK_COOKIE, isNewLook } from "@/lib/look";
 import { PreviewSection } from "./_components/PreviewSection";
 import { previewOn } from "@/lib/db/preview";
 import {
@@ -24,14 +27,28 @@ import { parseRubricItems } from "@/lib/ia/rubric-items";
 import fs from "node:fs";
 import path from "node:path";
 import { AiRequestLog } from "./_components/AiRequestLog";
-import { aiProvider } from "@/lib/ai/provider";
+import { aiAtOnce, aiProvider } from "@/lib/ai/provider";
 import { EffortSection } from "./_components/EffortSection";
+import { ClaudeSpeedSection } from "./_components/ClaudeSpeedSection";
+import {
+  CLAUDE_EFFORT_KEY,
+  CLAUDE_KINDS,
+  CLAUDE_MODEL_DEFAULT,
+  CLAUDE_MODEL_KEY,
+  parseClaudeEffort,
+  parseClaudeModel,
+  type ClaudeEffort,
+  type ClaudeKind,
+  type ClaudeModel,
+} from "@/lib/ai/claude-choice";
+import { AT_ONCE_DEFAULT } from "@/lib/ai/queue";
 import { AiProviderSection } from "./_components/AiProviderSection";
 import { EFFORT_DEFAULTS, EFFORT_SETTING_KEY, parseEffort } from "@/lib/ai/effort";
 
 export const dynamic = "force-dynamic";
 
-export default function SettingsPage() {
+export default async function SettingsPage() {
+  const newLook = isNewLook((await cookies()).get(LOOK_COOKIE)?.value);
   const aiName = aiProvider() === "gemini" ? "Gemini" : "Claude";
   const commentExamples = listStyleExamples("comment");
   const reportExamples = listStyleExamples("report");
@@ -50,6 +67,12 @@ export default function SettingsPage() {
     studentWork: parseEffort(getAppSetting(EFFORT_SETTING_KEY.studentWork)) ?? EFFORT_DEFAULTS.studentWork,
     setup: parseEffort(getAppSetting(EFFORT_SETTING_KEY.setup)) ?? EFFORT_DEFAULTS.setup,
   };
+  const claudeModels = Object.fromEntries(
+    CLAUDE_KINDS.map((k) => [k, parseClaudeModel(getAppSetting(CLAUDE_MODEL_KEY(k))) ?? CLAUDE_MODEL_DEFAULT[k]])
+  ) as Record<ClaudeKind, ClaudeModel>;
+  const claudeEfforts = Object.fromEntries(
+    CLAUDE_KINDS.map((k) => [k, parseClaudeEffort(getAppSetting(CLAUDE_EFFORT_KEY(k))) ?? "default"])
+  ) as Record<ClaudeKind, ClaudeEffort>;
 
   return (
     <div className="space-y-10">
@@ -65,6 +88,8 @@ export default function SettingsPage() {
       <MarkingInstructionsSection rows={markingInstructions} assessmentTitles={assessmentTitles} />
 
       <HideNamesSection hidden={namesHidden()} />
+
+      <NewLookSection on={newLook} />
 
       <PreviewSection on={previewOn()} />
 
@@ -84,12 +109,20 @@ export default function SettingsPage() {
       {/* Rarely changed, and long: kept one click away. */}
       <details className="rounded-lg border border-slate-200 bg-white p-5">
         <summary className="cursor-pointer text-lg font-medium">
-          Advanced: AI effort, the log of what was sent, where your data lives
+          Advanced: speed and AI effort, the log of what was sent, where your data lives
         </summary>
         <div className="mt-6 space-y-10">
+      <ClaudeSpeedSection
+        models={claudeModels}
+        efforts={claudeEfforts}
+        atOnce={aiAtOnce()}
+        atOnceDefault={AT_ONCE_DEFAULT[aiProvider()]}
+        onClaude={aiProvider() === "claude"}
+      />
+
       <EffortSection current={effort} onGemini={aiProvider() === "gemini"} />
 
-      <section>
+      <section className="look-panel">
         <h2 className="text-lg font-medium">AI request log</h2>
         <p className="mt-1 text-sm text-slate-600">
           Your data is stored only on this computer. AI steps do send text and scan images to
@@ -110,7 +143,7 @@ export default function SettingsPage() {
         </div>
       </section>
 
-      <section>
+      <section className="look-panel">
         <h2 className="text-lg font-medium">About this data</h2>
         <div className="mt-3 space-y-2 rounded-lg border border-slate-200 p-4 text-sm text-slate-700">
           <p>

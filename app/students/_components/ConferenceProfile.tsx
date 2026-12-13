@@ -281,7 +281,7 @@ export function ConferenceProfile({
               return (
                 <article
                   key={criterion}
-                  className="break-inside-avoid rounded-lg border border-slate-200 bg-white p-5"
+                  className={`look-stat ${isWeakest ? "look-stat-warn " : ""}break-inside-avoid rounded-lg border border-slate-200 bg-white p-5`}
                 >
                   <Label>Criterion {criterion}</Label>
                   <p className="mt-0.5 text-base font-semibold">{CRITERION_NAMES[criterion]}</p>
@@ -340,7 +340,7 @@ export function ConferenceProfile({
       )}
 
       {brief.criteria.some((c) => c.points.length > 0) && (
-        <section>
+        <section className="look-panel">
           <SectionHeading
             title="How that has moved"
             lede={
@@ -349,7 +349,12 @@ export function ConferenceProfile({
                 : "Every piece of assessed work this semester."
             }
           />
-          <div className="mt-5 grid gap-10 rounded-lg border border-slate-200 bg-white p-7 sm:grid-cols-2 lg:grid-cols-3">
+          {/* Three across only when that fills the rows: four criteria sit two by two. */}
+          <div
+            className={`mt-5 grid gap-10 rounded-lg border border-slate-200 bg-white p-7 sm:grid-cols-2 ${
+              brief.criteria.length % 3 === 0 ? "lg:grid-cols-3" : ""
+            }`}
+          >
             {brief.criteria.map((history) => {
               const bars: ChartBar[] = history.points.map((p) => ({
                 label: `${p.assessmentTitle}${p.date ? `, ${formatDay(p.date)}` : ""}`,
@@ -392,7 +397,7 @@ export function ConferenceProfile({
       )}
 
       {isDp && dpBars.length > 0 && (
-        <section>
+        <section className="look-panel">
           <SectionHeading
             title="The course so far"
             lede="The Diploma course runs across grades 11 and 12, so every earlier semester counts towards the same final grade. Grades are out of 7."
@@ -433,7 +438,7 @@ export function ConferenceProfile({
       )}
 
       {earlier.length > 0 && (
-        <section>
+        <section className="look-panel">
           <SectionHeading
             title="Before this semester"
             lede={
@@ -449,7 +454,7 @@ export function ConferenceProfile({
       )}
 
       {(map.measures.length > 0 || cat4.length > 0) && (
-        <section className="break-inside-avoid">
+        <section className="look-panel break-inside-avoid">
           <SectionHeading
             title={map.measures.length > 0 && cat4.length > 0 ? "MAP and CAT4" : map.measures.length > 0 ? "MAP" : "CAT4"}
             lede="The school's standardised tests, as the results were exported."
@@ -462,7 +467,7 @@ export function ConferenceProfile({
       )}
 
       {brief.commonMistakes.length > 0 && (
-        <section className="break-inside-avoid">
+        <section className="look-panel break-inside-avoid">
           <SectionHeading
             title="Most common mistakes"
             lede="The kinds of mistake that have come up most often in the marking, each on at least two questions."
@@ -655,7 +660,7 @@ export function ConferenceProfile({
         </section>
       )}
 
-      <section>
+      <section className="look-panel">
         <SectionHeading
           title="What is coming up"
           lede={`From the class plan, for the three weeks after ${formatLongDay(from)}.`}

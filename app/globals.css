@@ -160,3 +160,352 @@ h2 {
   font-family: var(--font-display);
   letter-spacing: -0.01em;
 }
+
+/* ---------------------------------------------------------------------------
+   The new look, on trial (Settings → Try the new look).
+
+   Everything here applies only while <html data-look="new">, which the layout
+   sets from a cookie, and only on screen: a printed feedback slip, report or
+   annotated paper comes out exactly as it does in the usual look. Because the
+   whole app is coloured from the families above, redefining them here reskins
+   every screen; the families keep their meanings (blue = settled / next action,
+   amber = needs you, emerald = good, rose = lower than the tool).
+   --------------------------------------------------------------------------- */
+@media screen {
+  html[data-look="new"] {
+    --color-ground: #f6f8fb;
+    --color-panel: #e9edf4;
+
+    --color-slate-50: #eef2f7;
+    --color-slate-100: #e6ebf3;
+    --color-slate-200: #dfe5ee;
+    --color-slate-300: #c9d2e0;
+    --color-slate-400: #9aa6ba;
+    --color-slate-500: #64728a;
+    --color-slate-600: #55637b;
+    --color-slate-700: #44526a;
+    --color-slate-800: #2b4672;
+    --color-slate-900: #1b3a6b; /* ink and the primary button are the navy */
+    --color-slate-950: #11264a;
+
+    --color-blue-50: #eef3fb;
+    --color-blue-100: #dfe8f7;
+    --color-blue-200: #c3d3ee;
+    --color-blue-300: #a3bfee;
+    --color-blue-400: #5b8fe0;
+    --color-blue-500: #3a6fc4;
+    --color-blue-600: #1f4f9c;
+    --color-blue-700: #1b3a6b; /* the header and the heading row of a table */
+    --color-blue-800: #16305a;
+    --color-blue-900: #11264a;
+    --color-blue-950: #0b1a33;
+
+    --color-amber-50: #fdf8e8;
+    --color-amber-100: #fdf3d6;
+    --color-amber-200: #f6dd9a;
+    --color-amber-300: #efc75a;
+    --color-amber-400: #e8b021;
+    --color-amber-500: #c98f0a;
+    --color-amber-600: #a87400;
+    --color-amber-700: #8a5f00;
+    --color-amber-800: #7a5200;
+    --color-amber-900: #5e3f00;
+    --color-amber-950: #3a2700;
+
+    --color-emerald-50: #ecf9f7;
+    --color-emerald-100: #e1f5f2;
+    --color-emerald-200: #b9e6e0;
+    --color-emerald-300: #8ed3ca;
+    --color-emerald-400: #4dbdb1;
+    --color-emerald-500: #14a79b; /* the teal accent line */
+    --color-emerald-600: #0d8a80;
+    --color-emerald-700: #0b7168;
+    --color-emerald-800: #0a5a53;
+    --color-emerald-900: #08463f;
+    --color-emerald-950: #042824;
+
+    --color-green-50: #ecf9f7;
+    --color-green-100: #e1f5f2;
+    --color-green-200: #b9e6e0;
+    --color-green-300: #8ed3ca;
+    --color-green-400: #4dbdb1;
+    --color-green-500: #14a79b;
+    --color-green-600: #0d8a80;
+    --color-green-700: #0b7168;
+    --color-green-800: #0a5a53;
+    --color-green-900: #08463f;
+    --color-green-950: #042824;
+
+    --color-rose-50: #fdf1ee;
+    --color-rose-100: #fde7e2;
+    --color-rose-200: #f8cfc6;
+    --color-rose-300: #f0a595;
+    --color-rose-400: #e67c66;
+    --color-rose-500: #e2553b;
+    --color-rose-600: #c23f27;
+    --color-rose-700: #9c2f1b;
+    --color-rose-800: #7f2616;
+    --color-rose-900: #661f12;
+    --color-rose-950: #380f08;
+
+    --color-red-50: #fdf1ee;
+    --color-red-100: #fde7e2;
+    --color-red-200: #f8cfc6;
+    --color-red-300: #f0a595;
+    --color-red-400: #e67c66;
+    --color-red-500: #e2553b;
+    --color-red-600: #c23f27;
+    --color-red-700: #9c2f1b;
+    --color-red-800: #7f2616;
+    --color-red-900: #661f12;
+    --color-red-950: #380f08;
+
+    /* Raleway is used when this Mac has it installed; the app carries no copy of
+       it yet, so without it the text stays in IBM Plex Sans. Headings drop the
+       serif either way. Lining figures, because levels and marks are read all day. */
+    --font-sans: Raleway, var(--font-plex-sans);
+    --font-display: var(--font-sans);
+    font-variant-numeric: lining-nums;
+  }
+
+  html[data-look="new"] :is(h1, h2) {
+    letter-spacing: 0;
+    font-weight: 800;
+    color: var(--color-blue-700);
+  }
+  /* A heading inside a navy bar, or one that should take its strip's colour. */
+  html[data-look="new"] .look-bar :is(h1, h2, h3) {
+    color: #fff;
+  }
+  html[data-look="new"] .look-plain:is(h1, h2) {
+    color: inherit;
+  }
+
+  /* Every table gets the dark heading row and a little more air in its rows. */
+  html[data-look="new"] main thead th {
+    background: var(--color-blue-800);
+    color: #fff;
+    font-weight: 700;
+    padding: 0.7rem 0.75rem;
+    border-bottom: 3px solid var(--color-emerald-500);
+  }
+  html[data-look="new"] main thead th:first-child {
+    padding-left: 1.5rem;
+  }
+  html[data-look="new"] main thead th :is(a, button, span, label) {
+    color: inherit;
+  }
+  html[data-look="new"] main thead th :is(input, select, textarea) {
+    color: var(--color-slate-900);
+  }
+  html[data-look="new"] main tbody :is(td, th) {
+    padding-top: 0.7rem;
+    padding-bottom: 0.7rem;
+  }
+}
+
+/* The new look's layout, on top of its colours above.
+
+   Kept to plain selectors on purpose: each page marks its own panels with a
+   class (`look-panel` on a section that opens with its h2, `look-pane` on a half
+   of the review screen, `look-stat` on a summary card), and these rules style
+   those classes. Markup that exists only for the new look carries `look-only`;
+   it is hidden in the usual look and in print. */
+html:not([data-look="new"]) .look-only {
+  display: none;
+}
+@media print {
+  .look-only {
+    display: none;
+  }
+}
+
+@media screen {
+  /* The page title: the breadcrumb becomes the small teal line above it. */
+  html[data-look="new"] main nav[aria-label="Breadcrumb"] {
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    font-size: 0.75rem;
+    font-weight: 800;
+    color: var(--color-emerald-700);
+  }
+  html[data-look="new"] main nav[aria-label="Breadcrumb"] span {
+    color: inherit;
+  }
+  html[data-look="new"] main h1:not(.look-plain) {
+    font-size: 1.75rem;
+    line-height: 1.2;
+  }
+
+  /* A panel: a white card whose heading is a navy bar across its top. */
+  html[data-look="new"] main .look-panel,
+  html[data-look="new"] main .look-pane {
+    padding: 0 1.5rem 1.5rem;
+    border-radius: 10px;
+  }
+  html[data-look="new"] main .look-panel:not([class*="border-"]),
+  html[data-look="new"] main .look-pane {
+    border: 1px solid var(--color-slate-200);
+  }
+  html[data-look="new"] main .look-panel:not([class*="bg-"]),
+  html[data-look="new"] main .look-pane {
+    background: #fff;
+  }
+  html[data-look="new"] main .look-panel > h2:first-child,
+  html[data-look="new"] main .look-pane > h2:first-child,
+  html[data-look="new"] main .look-pane > .look-pane-head {
+    margin: 0 -1.5rem 1.25rem;
+    padding: 0.8rem 1.5rem;
+    border-radius: 9px 9px 0 0;
+    background: var(--color-blue-700);
+    color: #fff;
+    font-size: 1.125rem;
+  }
+  html[data-look="new"] main .look-pane-head h2 {
+    margin: 0;
+    color: #fff;
+    font-size: 1.125rem;
+  }
+  html[data-look="new"] main .look-panel > h2:first-child span,
+  html[data-look="new"] main .look-pane-head h2 span {
+    color: var(--color-blue-100);
+  }
+  html[data-look="new"] main .look-pane-head button {
+    background: #fff;
+    color: var(--color-blue-700);
+  }
+  html[data-look="new"] main .look-panel > h2:first-child + p {
+    margin-top: 0;
+  }
+
+  /* Cards inside a panel lose their own box, so boxes never sit inside boxes:
+     a fine line above each is enough to keep them apart. */
+  html[data-look="new"] main .look-panel li.rounded-lg.border.bg-white:not(.look-panel):not(.look-keep),
+  html[data-look="new"] main .look-panel article.rounded-lg.border.bg-white:not(.look-panel):not(.look-keep),
+  html[data-look="new"] main .look-panel div.rounded-lg.border.bg-white:not(.look-panel):not(.look-keep) {
+    border-width: 1px 0 0;
+    border-radius: 0;
+    padding: 1rem 0 0;
+    background: transparent;
+  }
+
+  /* A summary card: the coloured edge down its left side. */
+  html[data-look="new"] main .look-stat {
+    border-left: 6px solid var(--color-emerald-500);
+  }
+  html[data-look="new"] main .look-stat.look-stat-warn {
+    border-left-color: var(--color-amber-400);
+  }
+
+  /* Status chips: squarer and bolder, with a fine outline in their own colour. */
+  html[data-look="new"] main span.rounded-full.text-xs,
+  html[data-look="new"] main a.rounded-full.text-xs {
+    border-radius: 6px;
+    padding: 0.2rem 0.55rem;
+    font-weight: 700;
+    box-shadow: inset 0 0 0 1.5px color-mix(in srgb, currentColor 30%, transparent);
+  }
+
+  /* A table that is not already on a card sits on white. */
+  html[data-look="new"] main table:not([class*="bg-"]) {
+    background: #fff;
+  }
+
+  /* What the usual look says in a line of small print and the new look says with
+     a chip instead. */
+  html[data-look="new"] .look-hide {
+    display: none;
+  }
+
+  /* Two panels side by side; one alone takes the full width. */
+  html[data-look="new"] main .look-pair {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(24rem, 1fr));
+    gap: 1.5rem;
+    align-items: start;
+  }
+  html[data-look="new"] main .look-pair > * {
+    margin: 0;
+  }
+  html[data-look="new"] main .look-pair .sm\:grid-cols-2 {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  /* Rows in a panel: a fine line between them, and small print that can be read. */
+  html[data-look="new"] main .look-row + .look-row {
+    border-top: 1px solid var(--color-slate-200);
+    padding-top: 0.75rem;
+  }
+  html[data-look="new"] main .look-panel p.text-xs,
+  html[data-look="new"] main .look-panel summary.text-xs {
+    font-size: 0.8125rem;
+  }
+
+  /* A panel whose heading has a line of explanation with it: both go in the bar. */
+  html[data-look="new"] main .look-panel > .look-head {
+    margin: 0 -1.5rem 1.25rem;
+    padding: 0.8rem 1.5rem;
+    border-radius: 9px 9px 0 0;
+    background: var(--color-blue-700);
+  }
+  html[data-look="new"] main .look-head h2 {
+    margin: 0;
+    color: #fff;
+    font-size: 1.125rem;
+  }
+  html[data-look="new"] main .look-head p {
+    color: var(--color-blue-100);
+  }
+
+  /* A group that opens and shuts (a class on the Students page) as a card. */
+  html[data-look="new"] main .look-card {
+    padding: 1rem 1.25rem;
+    border: 1px solid var(--color-slate-200);
+    border-left: 6px solid var(--color-blue-700);
+    border-radius: 10px;
+    background: #fff;
+  }
+
+  /* Cells line up under their column headings. */
+  html[data-look="new"] main tbody td,
+  html[data-look="new"] main tbody th {
+    padding-left: 0.75rem;
+  }
+  html[data-look="new"] main tbody td:first-child,
+  html[data-look="new"] main tbody th:first-child {
+    padding-left: 1.5rem;
+  }
+
+  /* The header: a page's own title takes the place of the app's name. */
+  html[data-look="new"] .look-slot:not(:empty) + .look-default {
+    display: none;
+  }
+
+  /* Targets: the list on the left, the review task beside it and staying in view. */
+  html[data-look="new"] main .look-targets > * {
+    margin: 0;
+  }
+  html[data-look="new"] main .look-targets {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 1.25rem 1.5rem;
+  }
+}
+@media screen and (min-width: 72rem) {
+  html[data-look="new"] main .look-targets {
+    grid-template-columns: minmax(0, 1fr) 21rem;
+  }
+  html[data-look="new"] main .look-targets > * {
+    grid-column: 1;
+  }
+  html[data-look="new"] main .look-targets > .look-targets-wide {
+    grid-column: 1 / -1;
+  }
+  html[data-look="new"] main .look-targets > .look-task {
+    grid-column: 2;
+    grid-row: 2 / span 4;
+    align-self: start;
+    position: sticky;
+    top: 1rem;
+  }
+}

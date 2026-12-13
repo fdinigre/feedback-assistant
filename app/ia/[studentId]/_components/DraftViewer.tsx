@@ -71,6 +71,7 @@ export function DraftViewer({
   canRemove,
   onRemove,
   addable,
+  moderator = false,
 }: {
   documentId: number;
   pageCount: number;
@@ -85,6 +86,8 @@ export function DraftViewer({
   onRemove?: (id: string) => void;
   /** Adding the teacher's own highlight: the criteria to file it under, and where it goes. */
   addable?: { criteria: { key: string; name: string }[]; onAdd: (criterion: string, h: Omit<IaOwnHighlight, "id">) => void };
+  /** A final: every highlight is evidence for a mark, read by the moderator. No "to fix" or "strength". */
+  moderator?: boolean;
 }) {
   const shownCategories = (Object.keys(CATEGORY_STYLE) as TargetCategory[]).filter((c) => !names || c in names);
   const nameOf = (c: TargetCategory) => names?.[c] ?? CATEGORY_STYLE[c].name;
@@ -252,7 +255,7 @@ export function DraftViewer({
                 ))}
               </select>
             </label>
-            <span className="flex items-center gap-2">
+            <span className={moderator ? "hidden" : "flex items-center gap-2"}>
               <label className="flex items-center gap-1">
                 <input type="radio" checked={kind === "issue"} onChange={() => setKind("issue")} /> To fix
               </label>
@@ -282,7 +285,7 @@ export function DraftViewer({
               value={quote}
               onChange={(e) => setQuote(e.target.value)}
               rows={2}
-              placeholder="Copy a few words from the draft, exactly as written (part of a sentence is enough)"
+              placeholder={`Copy a few words from the ${moderator ? "final" : "draft"}, exactly as written (part of a sentence is enough)`}
               className="w-full rounded border border-slate-300 px-2 py-1 text-xs"
             />
           ) : (
@@ -296,7 +299,7 @@ export function DraftViewer({
             value={comment}
             onChange={(e) => setComment(e.target.value)}
             rows={2}
-            placeholder="Your comment"
+            placeholder={moderator ? "What this shows for the criterion (the moderator reads this)" : "Your comment"}
             className="w-full rounded border border-slate-300 px-2 py-1 text-xs"
           />
           <div className="flex items-center gap-2">
@@ -309,7 +312,11 @@ export function DraftViewer({
               Add highlight
             </button>
             <span className="text-slate-500">
-              {kind === "issue" ? "Shown on the student's copy too." : "Shown on your copy; the student's copy only highlights what to fix."}
+              {moderator
+                ? "Printed in the margin of the moderator copy. Write about the work, not to the student."
+                : kind === "issue"
+                  ? "Shown on the student's copy too."
+                  : "Shown on your copy; the student's copy only highlights what to fix."}
             </span>
           </div>
         </div>

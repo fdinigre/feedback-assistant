@@ -19,6 +19,7 @@ import {
   updateSubmission,
 } from "@/lib/db/queries";
 import { pagesDir } from "@/lib/intake/paths";
+import { acceptPageCount } from "@/lib/intake/batch";
 import type { SubmissionStatus } from "@/lib/types";
 
 function refresh(assessmentId: number) {
@@ -122,6 +123,15 @@ export async function deleteSubmissionAction(
 }
 
 /** Saves which pages of a submission are scratch work (spec: scratch pages). */
+/** "It's fine" on the page-count warning: the paper really has that many pages. */
+export async function acceptPageCountAction(submissionId: number, _formData: FormData): Promise<void> {
+  const submission = getSubmission(submissionId);
+  if (!submission) return;
+  acceptPageCount(submissionId);
+  refresh(submission.assessment_id);
+  revalidatePath(`/submissions/${submissionId}`);
+}
+
 export async function saveScratchPages(submissionId: number, formData: FormData) {
   const submission = getSubmission(submissionId);
   if (!submission) return;

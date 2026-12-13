@@ -23,7 +23,7 @@ export default function ClassesPage() {
         </p>
       </div>
 
-      <section className="space-y-3">
+      <section className="look-panel space-y-3">
         <h2 className="text-lg font-medium">Your classes</h2>
         {classes.length === 0 ? (
           <p className="text-sm text-slate-500">No classes yet — create one below.</p>
@@ -63,7 +63,7 @@ export default function ClassesPage() {
         )}
       </section>
 
-      <section className="max-w-sm space-y-3">
+      <section className="look-panel max-w-sm space-y-3">
         <h2 className="text-lg font-medium">Add a class</h2>
         <NewClassForm
           guides={listSubjectGuides().map((g) => ({

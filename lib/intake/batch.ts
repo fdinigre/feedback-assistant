@@ -1,6 +1,6 @@
 import "server-only";
 
-import { listSubmissions, updateSubmission } from "@/lib/db/queries";
+import { getAppSetting, getSubmission, listSubmissions, setAppSetting, updateSubmission } from "@/lib/db/queries";
 import type { SubmissionRow } from "@/lib/types";
 
 const PAGE_COUNT_WARNING_PREFIX = "Has ";
@@ -24,8 +24,39 @@ export function computeModalPageCount(counts: number[]): number | null {
   return best;
 }
 
-function isPageCountWarning(w: string): boolean {
+export function isPageCountWarning(w: string): boolean {
   return w.startsWith(PAGE_COUNT_WARNING_PREFIX) && w.includes("most of the batch has");
+}
+
+/**
+ * A note that a name from the class list turned up in what the AI wrote and was
+ * replaced before anything was stored. It records something already dealt with, so
+ * unlike the other warnings it asks nothing of the teacher.
+ */
+export function isSettledWarning(w: string): boolean {
+  return w.startsWith("Privacy scrub:");
+}
+
+/**
+ * Where the teacher's "it's fine" for one paper's page count is kept: the count
+ * they looked at. A paper whose count changes afterwards is warned about again.
+ */
+const pageCountOkKey = (submissionId: number) => `page_count_ok:${submissionId}`;
+
+function pageCountAccepted(s: { id: number; page_count: number }): boolean {
+  return getAppSetting(pageCountOkKey(s.id)) === String(s.page_count);
+}
+
+/**
+ * The teacher has checked this paper and its number of pages is right: the
+ * warning goes, and it stays gone when the next upload recomputes the warnings.
+ */
+export function acceptPageCount(submissionId: number): void {
+  const s = getSubmission(submissionId);
+  if (!s || s.page_count === null || s.page_count === undefined) return;
+  setAppSetting(pageCountOkKey(s.id), String(s.page_count));
+  const others = (s.warnings ?? []).filter((w) => !isPageCountWarning(w));
+  updateSubmission(s.id, { warnings: others.length > 0 ? others : null });
 }
 
 /**
@@ -46,7 +77,7 @@ export function recomputePageCountWarnings(assessmentId: number): void {
   for (const s of relevant) {
     const others = (s.warnings ?? []).filter((w) => !isPageCountWarning(w));
     const nextWarnings =
-      modal !== null && s.page_count !== modal
+      modal !== null && s.page_count !== modal && !pageCountAccepted(s)
         ? [
             ...others,
             `Has ${s.page_count} pages; most of the batch has ${modal} — check for a missing/extra scan page`,

@@ -60,7 +60,7 @@ export function StartHere({
   const current = steps.findIndex((s) => !s.done);
 
   return (
-    <section className="rounded-lg border border-slate-200 bg-white p-6">
+    <section className="look-panel rounded-lg border border-slate-200 bg-white p-6">
       <h2 className="text-2xl font-semibold">Start here</h2>
       <ol className="mt-5 space-y-4">
         {steps.map((step, i) => (

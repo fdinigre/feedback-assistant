@@ -4,6 +4,7 @@ import { parseIaCriterionNotes, serializeIaCriterionNotes, type IaCriterionNotes
 
 import { getDb } from "@/lib/db";
 import type { PaperAnnotation } from "@/lib/annotate/annotated-paper";
+import { readSavedSummary, type PaperSummary } from "@/lib/annotate/summary";
 import type {
   AiRequestRow,
   AssessmentRow,
@@ -3069,29 +3070,53 @@ export function upsertStudentClient(input: {
 // paper_annotations — the comments beside a paper for its annotated copy
 // ---------------------------------------------------------------------------
 
+/**
+ * What is stored for a paper: a plain list of comments, or, for a paper that also
+ * has the end-of-paper summary, the two together.
+ */
+function readPaperAnnotations(content: string): { annotations: PaperAnnotation[]; summary: PaperSummary | null } {
+  try {
+    const parsed = JSON.parse(content);
+    if (Array.isArray(parsed)) return { annotations: parsed as PaperAnnotation[], summary: null };
+    if (parsed && typeof parsed === "object") {
+      return {
+        annotations: Array.isArray(parsed.annotations) ? (parsed.annotations as PaperAnnotation[]) : [],
+        summary: readSavedSummary(parsed.summary),
+      };
+    }
+  } catch {
+    // unreadable: treated as nothing written
+  }
+  return { annotations: [], summary: null };
+}
+
 /** The comments saved for a paper, or null when none have been written yet. */
 export function getPaperAnnotations(
   submissionId: number
-): { annotations: PaperAnnotation[]; updatedAt: string } | null {
+): { annotations: PaperAnnotation[]; summary: PaperSummary | null; updatedAt: string } | null {
   const row = getDb()
     .prepare("SELECT content, updated_at FROM paper_annotations WHERE submission_id = ?")
     .get(submissionId) as { content: string; updated_at: string } | undefined;
   if (!row) return null;
-  try {
-    const parsed = JSON.parse(row.content);
-    return { annotations: Array.isArray(parsed) ? (parsed as PaperAnnotation[]) : [], updatedAt: row.updated_at };
-  } catch {
-    return { annotations: [], updatedAt: row.updated_at };
-  }
+  return { ...readPaperAnnotations(row.content), updatedAt: row.updated_at };
 }
 
-export function savePaperAnnotations(submissionId: number, annotations: PaperAnnotation[]): void {
+/**
+ * Saves the comments. `summary` left out keeps the summary already stored; null
+ * removes it; a paper with none is stored as the plain list it always was.
+ */
+export function savePaperAnnotations(
+  submissionId: number,
+  annotations: PaperAnnotation[],
+  summary?: PaperSummary | null
+): void {
+  const kept = summary === undefined ? (getPaperAnnotations(submissionId)?.summary ?? null) : summary;
   getDb()
     .prepare(
       `INSERT INTO paper_annotations (submission_id, content) VALUES (?, ?)
        ON CONFLICT(submission_id) DO UPDATE SET content = excluded.content, updated_at = datetime('now')`
     )
-    .run(submissionId, JSON.stringify(annotations));
+    .run(submissionId, JSON.stringify(kept ? { annotations, summary: kept } : annotations));
 }
 
 /** The papers of an assessment that have comments written for the annotated copy. */

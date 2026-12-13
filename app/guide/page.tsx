@@ -30,7 +30,7 @@ const STEPS: { title: string; what: string; where: string; href: string }[] = [
   },
   {
     title: "Let the app read and mark",
-    what: "The app writes out each student's working, then marks it twice: once normally and once strictly. It never guesses at handwriting it cannot read; it asks you.",
+    what: "The app writes out each student's working, then marks it twice: once normally and once strictly. It never guesses at handwriting it cannot read: it looks a second time, more closely, then marks what it could read and flags the question for you to check.",
     where: "The assessment's Mark step",
     href: "/assessments",
   },
@@ -96,7 +96,7 @@ export default function GuidePage() {
         ))}
       </ol>
 
-      <section>
+      <section className="look-panel">
         <h2 className="text-2xl font-semibold">What is sent to the AI</h2>
         <ul className="mt-3 list-disc space-y-1.5 pl-5 text-sm text-slate-700">
           <li>Students are never named. Each has a code, and the app refuses to send anything that still contains a name from your class lists.</li>
@@ -105,7 +105,7 @@ export default function GuidePage() {
         </ul>
       </section>
 
-      <section>
+      <section className="look-panel">
         <h2 className="text-2xl font-semibold">Words the app uses</h2>
         <dl className="mt-3 space-y-3">
           {TERMS.map((t) => (

@@ -4,8 +4,10 @@
 // handed, so the checks can drive it with a stand-in.
 
 // "student" is the student's written feedback alone, from the criteria as they stand.
-export type ClassJob = "feedback" | "math" | "all" | "student";
-export const CLASS_JOBS: readonly ClassJob[] = ["feedback", "math", "all", "student"];
+// "comments" rewrites the margin comments for the student, and nothing else.
+/** "final" is the finals process (lib/ia/marking.ts); the others are steps of the draft feedback. */
+export type ClassJob = "feedback" | "math" | "all" | "student" | "comments" | "final";
+export const CLASS_JOBS: readonly ClassJob[] = ["feedback", "math", "all", "student", "comments", "final"];
 export type ItemState = "waiting" | "running" | "done" | "error" | "skipped";
 
 export type RunItem = {

@@ -1,6 +1,12 @@
 import Link from "next/link";
 
-import { MarkingQuotes, StoppedNote } from "@/app/students/_components/CommonMistakes";
+import {
+  COUNT_CHIP_AMBER,
+  COUNT_CHIP_GREY,
+  COUNT_CHIP_RED,
+  MarkingQuotes,
+  StoppedNote,
+} from "@/app/students/_components/CommonMistakes";
 import { PRIOR_KNOWLEDGE_SKILL_IDS } from "@/lib/errors/core-skills";
 import type { CoreSkillStanding } from "@/lib/students/patterns";
 import type { TargetTrend } from "@/lib/targets/trends";
@@ -29,9 +35,15 @@ function TargetGroups({ targets }: { targets: TargetTrend[] }) {
         <ul className="grid gap-4 sm:grid-cols-2">
           {recurring.map((t) => (
             <li key={t.id} className="rounded-lg border border-slate-200 bg-white p-4">
-              <p className="text-[15px] font-medium leading-snug">{t.statement}</p>
+              <div className="flex items-start justify-between gap-3">
+                <p className="text-[15px] font-medium leading-snug">{t.statement}</p>
+                <span className={t.mistakes >= 3 ? COUNT_CHIP_RED : COUNT_CHIP_AMBER}>
+                  Missed {t.mistakes === 2 ? "twice" : `${t.mistakes} times`}
+                </span>
+              </div>
               <p className="mt-0.5 text-xs text-slate-500">
-                {t.skillName} · {t.mistakes} mistakes · {t.assessmentTitles.join(", ")}
+                {t.skillName} · <span className="look-hide">{t.mistakes} mistakes · </span>
+                {t.assessmentTitles.join(", ")}
               </p>
               <StoppedNote lastSeen={t.lastSeen} papersSince={t.papersSince ?? 0} />
               <MarkingQuotes quotes={[...new Set(t.notes.map((n) => n.quote))].slice(0, 6)} />
@@ -72,9 +84,17 @@ function SkillGroups({ skills }: { skills: CoreSkillStanding[] }) {
         <ul className="grid gap-4 sm:grid-cols-2">
           {recurring.map((s) => (
             <li key={s.id} className="rounded-lg border border-slate-200 bg-white p-4">
-              <p className="text-[15px] font-medium leading-snug">{s.name}</p>
+              <div className="flex items-start justify-between gap-3">
+                <p className="text-[15px] font-medium leading-snug">{s.name}</p>
+                <span className={COUNT_CHIP_GREY}>
+                  {s.questions} question{s.questions === 1 ? "" : "s"}
+                </span>
+              </div>
               <p className="mt-0.5 text-xs text-slate-500">
-                {s.questions} question{s.questions === 1 ? "" : "s"} · {s.assessmentTitles.join(", ")}
+                <span className="look-hide">
+                  {s.questions} question{s.questions === 1 ? "" : "s"} ·{" "}
+                </span>
+                {s.assessmentTitles.join(", ")}
               </p>
               <StoppedNote lastSeen={s.lastSeen} papersSince={s.papersSince} />
               <MarkingQuotes quotes={s.quotes} />

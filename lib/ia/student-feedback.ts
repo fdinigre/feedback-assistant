@@ -13,8 +13,10 @@ import { requireIaScheme, type IaSchemeInfo } from "@/lib/ia/scheme";
 
 const RUBRIC_PATH = path.join(process.cwd(), "specs", "reference", "exploration-rubric-sl-v1.4.txt");
 
-/** Thrown when there is no reviewed draft feedback to write from yet. */
-export class MissingFeedbackError extends Error {}
+import { MissingFeedbackError } from "@/lib/ia/student-feedback-errors";
+import { studentCommentGroups } from "@/lib/ia/student-comments";
+
+export { MissingFeedbackError };
 
 const MATHS_MAX_BY: Record<string, number> = Object.fromEntries(IA_CRITERIA.map((c) => [c.key, c.max]));
 const MATHS_NAME_BY: Record<string, string> = Object.fromEntries(IA_CRITERIA.map((c) => [c.key, c.name]));
@@ -111,7 +113,12 @@ a different model family, interpreting R² properly), NAME it and say in one sen
 Naming the method is advice the IB allows; carrying it out for the student is not — do not perform it.
 Never give the corrected working, the right value, or the fix itself for a mathematics problem — say where
 it is and what kind of problem it is, so the student finds and resolves it (IB: the teacher points out
-errors but must not correct them, and must not edit the draft). Be direct and specific; warm but not padded;
+errors but must not correct them, and must not edit the draft).
+VOICE: this feedback is the teacher speaking directly to the student, in her own voice. Write in the first person
+as her ("I", "my comment", "I'd like you to look again at ..."). Never refer to the teacher in the third person:
+never write "your teacher", "your teacher's comment", "the teacher noted", "as your teacher said" or similar.
+Anything in the material marked TEACHER is her own point — say it as yours, not as something someone else said.
+Be direct and specific; warm but not padded;
 no praise sandwiches, no exclamation marks. Judge the mathematics, not the English. Use "you", not "the
 student". Write in English. Address the author ONLY as {{NAME}} — never write any other name.`;
 
@@ -129,7 +136,12 @@ investigation better, or that is missing, NAME it and say in one sentence why it
 advice the IB allows; carrying it out for the student is not — do not perform it. Never give the corrected
 working, the right value, or the fix itself — say where a problem is and what kind of problem it is, so the
 student finds and resolves it (IB: the teacher points out errors but must not correct them, and must not edit
-the draft). Be direct and specific; warm but not padded; no praise sandwiches, no exclamation marks. Judge the
+the draft).
+VOICE: this feedback is the teacher speaking directly to the student, in her own voice. Write in the first person
+as her ("I", "my comment", "I'd like you to look again at ..."). Never refer to the teacher in the third person:
+never write "your teacher", "your teacher's comment", "the teacher noted", "as your teacher said" or similar.
+Anything in the material marked TEACHER is her own point — say it as yours, not as something someone else said.
+Be direct and specific; warm but not padded; no praise sandwiches, no exclamation marks. Judge the
 ${subjectLabel.toLowerCase()}, not the English. Use "you", not "the student". Write in English. Address the author ONLY as
 {{NAME}} — never write any other name.`;
 }
@@ -296,7 +308,15 @@ export async function generateStudentFeedback(explorationId: number): Promise<Ia
     prompt: buildOverallPrompt(student.pseudonym, fb, s, other, exploration.teacher_marking ?? ""),
     model: "sonnet",
   }).then((r) => s(String(r.overall ?? "")).trim());
-  const [settledCriteria, settledOverall] = await Promise.all([Promise.allSettled(perCriterion), Promise.allSettled([overall])]);
+  // At the same time, the margin comments are put in the student's words, repeats folded
+  // into one. If that fails the comments stay as they were; "Rewrite the comments for
+  // the student" does it again on its own.
+  const comments = studentCommentGroups({ fb, scheme, pseudonym: student.pseudonym, forbiddenNames }).catch(() => null);
+  const [settledCriteria, settledOverall, groups] = await Promise.all([
+    Promise.allSettled(perCriterion),
+    Promise.allSettled([overall]),
+    comments,
+  ]);
   const settled = [...settledCriteria, ...settledOverall];
   const failed = settled.filter((r) => r.status === "rejected") as PromiseRejectedResult[];
   if (failed.length === settled.length) throw new Error((failed[0].reason as Error).message);
@@ -314,6 +334,7 @@ export async function generateStudentFeedback(explorationId: number): Promise<Ia
     }),
     ...(overallText ? { toddleComment: overallText } : {}),
     studentFeedbackAt: new Date().toISOString(),
+    ...(groups ? { studentMerges: groups, studentMergesAt: new Date().toISOString() } : {}),
   };
   // New wording has not been seen by the teacher: an approval given before it no longer
   // covers it, so the feedback goes back to draft until she approves it again.

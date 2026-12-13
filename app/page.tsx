@@ -16,6 +16,9 @@ import { ClassesStrip } from "./_components/ClassesStrip";
 import { AiStatusBanner } from "./_components/AiStatusBanner";
 import { DemoNotice } from "./_components/DemoControls";
 import { demoClassId } from "@/lib/demo/seed";
+import { cookies } from "next/headers";
+import { HomeNewLook } from "./_components/HomeNewLook";
+import { LOOK_COOKIE, isNewLook } from "@/lib/look";
 
 export const dynamic = "force-dynamic";
 
@@ -56,7 +59,7 @@ function currentByClass(cards: AssessmentProgressCard[]): Map<number, Assessment
   return byClass;
 }
 
-export default function DashboardPage() {
+export default async function DashboardPage() {
   const today = todayIso();
   const needsAttention = getNeedsAttentionItems();
   // Still read for the class cards below; the full list lives on /assessments.
@@ -79,6 +82,24 @@ export default function DashboardPage() {
   // A new copy has nothing for the rest of the page to report on yet.
   const assessmentCount = listAssessments().length;
   const settingUp = assessmentCount === 0;
+
+  // The trial look lays the same facts out its own way. A copy still being set up
+  // keeps the usual page, which is the one that walks a new teacher through it.
+  if (!settingUp && isNewLook((await cookies()).get(LOOK_COOKIE)?.value)) {
+    return (
+      <HomeNewLook
+        heading={heading}
+        waiting={waiting}
+        needsAttention={needsAttention}
+        iaLateCount={iaAttention.hasDpClass ? iaAttention.lateCount : 0}
+        classes={classes}
+        current={currentByClass(assessmentCards)}
+        nextAssessed={nextAssessed}
+        week={week}
+        demo={demoClassId() !== null}
+      />
+    );
+  }
 
   return (
     <div className="space-y-11">
@@ -134,7 +155,7 @@ export default function DashboardPage() {
       </section>
 
       {classes.length > 0 && (
-        <section>
+        <section className="look-panel">
           <h2 className="text-2xl font-semibold">Where each class is</h2>
           <p className="mt-1 text-[15px] text-slate-700">
             The assessment you are in the middle of, and how far through it you are.
@@ -150,7 +171,7 @@ export default function DashboardPage() {
       )}
 
       {week.length > 0 && (
-        <section>
+        <section className="look-panel">
           <h2 className="text-2xl font-semibold">This week</h2>
           <p className="mt-1 text-[15px] text-slate-700">From the year plans you have loaded.</p>
           <div className="mt-4 overflow-hidden rounded-lg border border-slate-200 bg-white">

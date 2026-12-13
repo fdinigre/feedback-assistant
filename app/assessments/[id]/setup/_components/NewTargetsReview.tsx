@@ -31,7 +31,7 @@ export function NewTargetsReview({ assessment }: { assessment: AssessmentRow }) 
   ];
 
   return (
-    <section className="mt-8 rounded-lg border border-amber-300 bg-amber-50/60 p-5">
+    <section className="look-panel mt-8 rounded-lg border border-amber-300 bg-amber-50/60 p-5">
       <h2 className="text-lg font-semibold text-slate-900">
         New learning targets from this paper ({proposed.length})
       </h2>

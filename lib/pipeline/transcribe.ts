@@ -17,6 +17,8 @@ import { getForbiddenNames, nameRegex, scrubOutput } from "@/lib/pipeline/guards
 import { extractPdfPageTexts } from "@/lib/assessment/extract-text";
 import { resolveStoredPath } from "@/lib/assessment/file-paths";
 import { runClaudeJson } from "@/lib/pipeline/run";
+import { rereadUnreadable, type RereadResult } from "@/lib/pipeline/reread";
+import { pageIsBlank } from "@/lib/pdf";
 import { reconcileSubParts } from "@/lib/pipeline/subparts";
 import { omitCrossedOut } from "@/lib/submissions/transcript-edits";
 import { subjectKeyOf } from "@/lib/profiles/assessment-subject";
@@ -88,6 +90,8 @@ export type TranscribeResult = {
   submissionId: number;
   questionCount: number;
   warnings: string[];
+  /** Unreadable parts looked at a second time, and how many of them that settled. */
+  reread?: RereadResult;
 };
 
 /**
@@ -220,9 +224,13 @@ Return ONLY strict JSON: an array of objects, one per question you found, each e
 {
   "questionNumber": "<string, e.g. \\"1\\" or \\"2a\\">",
   "steps": [ { "text": "<string>", "confident": <true|false> } ],
-  "illegible": [ { "stepIndex": <number>, "note": "<string>" } ],
+  "illegible": [ { "stepIndex": <number>, "note": "<string>", "page": <number>, "x": <number>, "y": <number> } ],
   "blank": <true|false>
 }
+In each "illegible" entry say WHERE the unreadable part is, so it can be looked at again more closely:
+"page" is the number in the file name of the image it is on (page-3.png is 3), and "x" and "y" are the
+centre of the unreadable part as fractions of that image — "x" from the left edge (0) to the right (1),
+"y" from the top (0) to the bottom (1).
 No prose, no code fences — just the JSON array.`;
 }
 
@@ -298,9 +306,13 @@ Return ONLY strict JSON: an array of objects, one per question you found, each e
 {
   "questionNumber": "<string, e.g. \\"1\\" or \\"2\\">",
   "steps": [ { "text": "<string>", "confident": <true|false> } ],
-  "illegible": [ { "stepIndex": <number>, "note": "<string>" } ],
+  "illegible": [ { "stepIndex": <number>, "note": "<string>", "page": <number>, "x": <number>, "y": <number> } ],
   "blank": <true|false>
 }
+In each "illegible" entry say WHERE the unreadable part is, so it can be looked at again more closely:
+"page" is the number in the file name of the image it is on (page-3.png is 3), and "x" and "y" are the
+centre of the unreadable part as fractions of that image — "x" from the left edge (0) to the right (1),
+"y" from the top (0) to the bottom (1).
 No prose, no code fences — just the JSON array.`;
 }
 
@@ -348,9 +360,17 @@ export async function transcribeSubmission(submissionId: number): Promise<Transc
   if (!hasPages && !documents.block) {
     throw new Error(`transcribe: submission ${submission.id} has no pages and no readable documents`);
   }
-  const imagePaths = (hasPages ? resolvePageImages(submission, !assessment.no_name_mask) : []).filter(
+  const candidatePaths = (hasPages ? resolvePageImages(submission, !assessment.no_name_mask) : []).filter(
     (p) => !documents.withheldPages.has(Number(/page-(\d+)/.exec(path.basename(p))?.[1]))
   );
+  // A page with nothing on it at all (the empty back of a booklet) is not sent:
+  // there is nothing to read, and every image sent makes the reading longer.
+  // Page 1 always goes, and so does everything if every other page looks empty.
+  const blank = await Promise.all(
+    candidatePaths.map((p) => (/^page-1(-masked)?\.png$/.test(path.basename(p)) ? false : pageIsBlank(p)))
+  );
+  const withInk = candidatePaths.filter((_, i) => !blank[i]);
+  const imagePaths = withInk.length > 0 ? withInk : candidatePaths;
   const nameMasked = imagePaths.some((p) => path.basename(p) === "page-1-masked.png");
   if (!nameMasked) {
     // Unmasked by the teacher's choice. Where the PDF carries text, check that choice:
@@ -457,7 +477,23 @@ export async function transcribeSubmission(submissionId: number): Promise<Transc
   const warningList = [...warnings];
   updateSubmission(submission.id, { status: "transcribed", warnings: warningList.length ? warningList : null });
 
-  return { submissionId: submission.id, questionCount: saved, warnings: warningList };
+  // Before the teacher is asked about anything: a second, closer look at each part
+  // that could not be read. Whatever it cannot read either stays as it was, and a
+  // failure here leaves the first reading standing.
+  let reread: RereadResult = { tried: 0, read: 0 };
+  try {
+    reread = await rereadUnreadable({
+      submission,
+      assessment,
+      imagePaths,
+      forbiddenNames,
+      subjectNoun: wordingFor(subjectKeyOf(assessment)).noun,
+    });
+  } catch {
+    // The first reading stands.
+  }
+
+  return { submissionId: submission.id, questionCount: saved, warnings: warningList, reread };
 }
 
 function normalizeQuestion(
@@ -478,6 +514,10 @@ function normalizeQuestion(
         stepIndex: Number(f?.stepIndex ?? 0),
         note: String(f?.note ?? ""),
         ...(f?.resolvedText !== undefined ? { resolvedText: String(f.resolvedText) } : {}),
+        // Where the first reading placed the unreadable part, kept for the closer second look.
+        ...(typeof f?.page === "number" && typeof f?.x === "number" && typeof f?.y === "number"
+          ? { page: f.page, x: f.x, y: f.y }
+          : {}),
       }))
     : [];
   // A line the student struck through comes out of the answer from the start.

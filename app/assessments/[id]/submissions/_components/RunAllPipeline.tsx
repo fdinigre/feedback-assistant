@@ -14,7 +14,7 @@ export type BatchItem = {
   hasErrorTags: boolean;
 };
 
-type Stage = "transcribe" | "grade" | "report" | "errorTags";
+type Stage = "transcribe" | "grade" | "report" | "errorTags" | "all";
 type Phase = "queued" | "working" | "done" | "flags" | "error" | "skipped";
 
 const PHASE_CLASS: Record<Phase, string> = {
@@ -108,6 +108,13 @@ export function RunAllPipeline({
   // already reported, which the staged buttons deliberately skip. That is the case this
   // picker exists for: the markscheme, the rubric, its descriptors or the way reports
   // are written changed after a class was marked.
+  // Everything a paper still needs, in one run: read, marked, report written.
+  const toRunThrough = items.filter(
+    (i) =>
+      i.status === "assigned" ||
+      i.status === "transcribed" ||
+      ((i.status === "graded" || i.status === "reviewed") && !i.hasReport)
+  );
   const rerunnable = items.filter(
     (i) => i.status === "transcribed" || i.status === "graded" || i.status === "reviewed"
   );
@@ -200,13 +207,32 @@ export function RunAllPipeline({
   };
 
   return (
-    <div className="mt-5 rounded-lg border border-slate-200 bg-white p-7">
+    <div className="look-panel mt-5 rounded-lg border border-slate-200 bg-white p-7">
       <h2 className="text-xl font-semibold">Run the class in stages</h2>
       <p className="mt-1 max-w-[64ch] text-[15px] text-slate-700">
         One stage for everyone, then check your work, then the next. A few students run at once. A stage
         keeps going if you leave this page, and shows here again when you come back. Students already
         through a stage are skipped.
       </p>
+
+      <div className="mt-5 flex flex-wrap items-center gap-4 rounded-md border border-slate-200 bg-slate-50 p-4">
+        <button
+          onClick={() => runStage("all", toRunThrough)}
+          disabled={busy || toRunThrough.length === 0}
+          className="min-w-[13rem] rounded-md bg-blue-600 px-4 py-2.5 text-left text-sm font-semibold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:border disabled:border-slate-200 disabled:bg-slate-50 disabled:text-slate-400"
+        >
+          {activeStage === "all"
+            ? "Running…"
+            : toRunThrough.length > 0
+              ? `Do everything for ${toRunThrough.length}`
+              : "Everything · all done"}
+        </button>
+        <span className="flex-[1_1_16rem] text-sm text-slate-700">
+          {project ? "Reads" : "Transcribes"}, grades and writes the report for each student in one go, with no
+          stop in between. A part it could not read no longer holds a paper up: it is marked without it and
+          flagged for you to check. Or go stage by stage below.
+        </span>
+      </div>
 
       <ol className="mt-6 space-y-3.5">
         {stageRow(
@@ -218,7 +244,7 @@ export function RunAllPipeline({
           toTranscribe,
           project
             ? "Reads each file as typed and describes its charts; nothing is retyped. Then open a student's Review page to see what was read."
-            : "Then open a student's Review page to fix anything it could not read."
+            : "Looks twice at anything it could not read. What is still unreadable is flagged on the student's Review page; grading does not wait for it."
         )}
         {stageRow(
           "grade",
@@ -372,7 +398,9 @@ export function RunAllPipeline({
                       className={`rounded-full px-2 py-0.5 text-xs font-medium ${PHASE_CLASS[phase]}`}
                     >
                       {phase === "working"
-                        ? activeStage === "transcribe"
+                        ? activeStage === "all"
+                          ? "Working…"
+                          : activeStage === "transcribe"
                           ? project ? "Reading…" : "Transcribing…"
                           : activeStage === "grade"
                             ? "Grading…"

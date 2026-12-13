@@ -27,7 +27,6 @@ import type {
   TranscriptQuestion,
 } from "@/lib/types";
 import { getForbiddenNames, scrubOutput } from "@/lib/pipeline/guards";
-import { blockingFlags } from "@/lib/submissions/review-state";
 import { runClaudeJson } from "@/lib/pipeline/run";
 import { recomputeAndPersistDpResult } from "@/lib/submissions/dp-grading";
 import type { RunClaudeOptions } from "@/lib/ai/claude";
@@ -98,8 +97,12 @@ function renderResolvedTranscript(tq: TranscriptQuestion): string {
         if (flag.resolvedText === "") {
           return `  ${n}. ${step.text}   [UNGRADEABLE illegible segment — earns no credit: ${flag.note}]`;
         }
-        // Still open on a line read in full (an open "[?]" never gets this far):
-        // graded as written, with the reader's doubt beside it.
+        if (step.text.includes("[?]")) {
+          // Marking no longer waits for a part nobody could read (the teacher's
+          // decision of 10 Dec): it is marked on what is there and stays flagged.
+          return `  ${n}. ${step.text}   [PART UNREAD — "[?]" marks what could not be read on the page: ${flag.note}. Do NOT guess what it says. Credit only what the readable part shows. If what is unread could change the mark for this question, say so in the evidence in a sentence starting "UNREAD:"]`;
+        }
+        // Still open on a line read in full: graded as written, with the reader's doubt beside it.
         return `  ${n}. ${step.text}   [low confidence — the reader noted: ${flag.note}]`;
       }
       const conf = step.confident ? "" : "   [low confidence]";
@@ -210,7 +213,11 @@ export async function gradeDpQuestion(
   const pass1ByLabel = indexSubparts(pass1);
 
   // ---- PASS 2 — skeptical second marker, may only LOWER ----
-  const pass2 = await runJson<Pass2Subpart[]>({
+  // With no mark awarded there is nothing it could lower, so it is not asked: the
+  // result is the same as if it had been (89 of 598 second passes in three weeks
+  // of December 2026 were of this kind).
+  const anyAwarded = (Array.isArray(pass1) ? pass1 : []).some((sp) => (sp?.awards ?? []).some((a) => Boolean(a?.awarded)));
+  const pass2 = !anyAwarded ? [] : await runJson<Pass2Subpart[]>({
     purpose: "grade-dp-pass2",
     forbiddenNames,
     prompt: buildPass2Prompt({
@@ -434,21 +441,10 @@ export async function gradeDpSubmission(submissionId: number): Promise<GradeDpRe
     throw new Error(`grade-dp: submission ${submissionId} has no transcripts — transcribe first`);
   }
 
-  // ---- Precondition: every illegible flag resolved or explicitly ungradeable ----
-  const unresolved: { questionNumber: string; stepIndex: number; note: string }[] = [];
-  for (const t of transcripts) {
-    // Only an unreadable part still showing "[?]" holds the paper up. A flag on a
-    // line read in full, or on a line taken out of the answer, does not — the same
-    // rule the review screen colours by (lib/submissions/review-state.ts).
-    for (const f of blockingFlags(t.content)) {
-      unresolved.push({
-        questionNumber: t.content.questionNumber,
-        stepIndex: f.stepIndex,
-        note: f.note,
-      });
-    }
-  }
-  if (unresolved.length > 0) throw new UnresolvedFlagsError(unresolved);
+  // Open unreadable parts no longer stop marking (her decision, 10 Dec 2026): they
+  // are often beside the point of the mark. The grader is told exactly which lines
+  // have a part unread (renderResolvedTranscript), and the question stays flagged
+  // on the review page until she settles the line.
 
   const forbiddenNames = getForbiddenNames(student.class_id);
   const examiner = loadExaminerInstructions(assessment.id);
@@ -483,7 +479,8 @@ export async function gradeDpSubmission(submissionId: number): Promise<GradeDpRe
   // own mark scheme). This only changes WHEN calls run, never WHAT they do, so grades
   // are identical to sequential marking — just ~4x faster on the wall clock.
   const gradable = items.filter((it) => it.q.dp_scheme);
-  const QUESTION_CONCURRENCY = 4;
+  // The one AI queue (lib/ai/queue.ts) decides how many really run at once.
+  const QUESTION_CONCURRENCY = 6;
   const pseudonym = student.pseudonym;
   let cursor = 0;
   async function worker() {

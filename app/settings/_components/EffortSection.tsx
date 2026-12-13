@@ -48,7 +48,7 @@ export function EffortSection({
   }
 
   return (
-    <section>
+    <section className="look-panel">
       <h2 className="text-lg font-medium">AI effort</h2>
       <p className="mt-1 text-sm text-slate-600">
         How carefully Gemini works. Higher is slower and more thorough. On a real handwritten paper,

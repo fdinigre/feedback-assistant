@@ -4,7 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 
 import { toStoredPath } from "./file-paths";
-import { getForbiddenNames, scrubOutput } from "@/lib/pipeline/guards";
+import { getForbiddenNames, neutralizeRosterNames, scrubOutput } from "@/lib/pipeline/guards";
 import { runAi } from "@/lib/ai/provider";
 import { runClaudeJson } from "@/lib/pipeline/run";
 import { rasterizePdf } from "@/lib/pdf";
@@ -249,7 +249,8 @@ export async function readPaperText(paperPath: string): Promise<{ text: string; 
     throw new Error(`paper-extract: file not found at ${paperPath}`);
   }
   const pages = await extractFileText(paperPath);
-  const direct = pages.join("\n\n").trim();
+  // A blank paper is the teacher's own: a student's name in a question is a nod, not a leak.
+  const direct = neutralizeRosterNames(pages.join("\n\n").trim());
   if (direct) return { text: direct, usedVision: false };
 
   if (!paperPath.toLowerCase().endsWith(".pdf")) {
@@ -293,7 +294,7 @@ export async function extractMypPaperFromText(
   library?: string,
   subjectNoun?: string
 ): Promise<PaperExtractResult> {
-  const paperText = text.slice(0, MAX_PAPER_CHARS);
+  const paperText = neutralizeRosterNames(text).slice(0, MAX_PAPER_CHARS);
 
   const parsed = await runClaudeJson<{
     questions?: unknown;

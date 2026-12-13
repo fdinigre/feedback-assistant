@@ -10,8 +10,8 @@ export function StyleExamplesSection({
   reportExamples: StyleExampleRow[];
 }) {
   return (
-    <section className="space-y-4">
-      <div>
+    <section className="look-panel space-y-4">
+      <div className="look-head">
         <h2 className="text-lg font-medium">Feedback voice — style examples</h2>
         <p className="mt-1 text-sm text-slate-600">
           Paste two or three comments you have written to students yourself. The AI reads the first

@@ -36,7 +36,7 @@ export default async function MistakeCategoriesPage() {
       </div>
 
       {suggested.length > 0 && (
-        <section>
+        <section className="look-panel">
           <h2 className="text-2xl font-semibold">Suggested, waiting for you</h2>
           <p className="mt-1 text-sm text-slate-600">Reword any of them before adding it.</p>
           <ul className="mt-4 space-y-3">
@@ -47,7 +47,7 @@ export default async function MistakeCategoriesPage() {
         </section>
       )}
 
-      <section>
+      <section className="look-panel">
         <h2 className="text-2xl font-semibold">My list</h2>
         {active.length === 0 ? (
           <p className="mt-3 rounded-lg border border-dashed border-slate-300 bg-slate-50 p-4 text-sm text-slate-600">
@@ -62,7 +62,7 @@ export default async function MistakeCategoriesPage() {
         )}
       </section>
 
-      <section>
+      <section className="look-panel">
         <h2 className="text-2xl font-semibold">Add one of your own</h2>
         <div className="mt-4">
           <NewCategoryForm />

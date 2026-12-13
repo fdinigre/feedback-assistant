@@ -9,6 +9,7 @@ import {
   type IaDocumentRow,
   type IaDraftCriterionFeedback,
   type IaDraftFeedback,
+  type IaEvidence,
   type IaFinalMarks,
   type IaOutputRow,
   type IaOwnHighlight,
@@ -18,8 +19,9 @@ import { CalibrationPanel } from "./CalibrationPanel";
 import type { RubricCriterion } from "@/lib/ia/rubric-items";
 import { ChecklistPanel } from "./ChecklistPanel";
 import { MathCheckPanel } from "./MathCheckPanel";
+import { FinalFollowUp, FinalMathRecheck } from "./FinalPanels";
 import { DraftViewer, LocateButton, LocateContext, scrollToHighlight, scrollToNote } from "./DraftViewer";
-import { evidenceId, feedbackTargets, noteDomId, ownId } from "@/lib/ia/feedback-targets";
+import { evidenceId, feedbackTargets, noteDomId, ownId, finalTargets } from "@/lib/ia/feedback-targets";
 import { feedbackMathState, MATH_STATE_TEXT } from "@/lib/ia/feedback-state";
 import type { LocatedTarget } from "@/lib/ia/draft-view";
 
@@ -33,6 +35,12 @@ const STAGE_LABEL: Record<string, string> = {
 type IaCriterionDef = { key: string; name: string; max: number };
 
 /** The class's IA criteria and total; the maths exploration's unless the page says otherwise. */
+const FINAL_STAGE_WORDS: Record<string, string> = {
+  math: "Rechecking the mathematics…",
+  followup: "Looking for what was done about the draft feedback…",
+  marks: "Marking against the rubric…",
+};
+
 const IaSchemeContext = createContext<{ criteria: IaCriterionDef[]; total: number }>({
   criteria: IA_CRITERIA.map((c) => ({ key: c.key, name: c.name, max: c.max })),
   total: 20,
@@ -122,6 +130,7 @@ export function UploadAndOutputsClient({
   outputs,
   rubric,
   draftView,
+  finalView,
   itemMeanings,
   teacherMarking,
   calibrationReview,
@@ -138,6 +147,8 @@ export function UploadAndOutputsClient({
   rubric: RubricCriterion[];
   /** The latest draft as page images with each feedback quote located on them; null for a Word draft. */
   draftView: { documentId: number; pageCount: number; located: Record<string, LocatedTarget> } | null;
+  /** The latest final's pages, with the evidence for each mark located on them. */
+  finalView: { documentId: number; pageCount: number; located: Record<string, LocatedTarget> } | null;
   /** What checklist items mean to the teacher, by id. */
   itemMeanings: Record<string, string>;
   /** The teacher's own marking of this draft (read by the generator), and the last comparison with the tool. */
@@ -206,6 +217,8 @@ export function UploadAndOutputsClient({
   }
 
   const [runningMath, setRunningMath] = useState(false);
+  const [tidying, setTidying] = useState(false);
+  const [tidyNote, setTidyNote] = useState<string | null>(null);
   const [writingStudent, setWritingStudent] = useState(false);
   // The student feedback was rewritten on approved feedback: it is a draft again until approved.
   const [reapprove, setReapprove] = useState(false);
@@ -506,6 +519,42 @@ export function UploadAndOutputsClient({
     }
   }
 
+  // Puts the margin comments in the student's words, repeats folded into one. Only the
+  // comments on the student's copies change: levels, checklist, written feedback and
+  // approval stay as they are. Saved first, so it works from what is on screen.
+  async function tidyComments() {
+    if (!(await saveFeedback())) return;
+    setTidying(true);
+    setTidyNote(null);
+    setFeedbackError(null);
+    try {
+      const res = await fetch("/api/ia/draft-feedback/tidy-comments", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ explorationId }),
+      });
+      const json = await res.json().catch(() => null);
+      if (!res.ok) {
+        setFeedbackError(`The comments could not be rewritten: ${(json && json.error) ?? `error ${res.status}`}`);
+        return;
+      }
+      const output = json.output as IaOutputRow;
+      const fresh = injectNameDraftFeedback(output.content as IaDraftFeedback, studentName, pseudonym);
+      lastSaved.current = JSON.stringify({ outputId: output.id, content: fresh });
+      setFeedback(fresh);
+      setFeedbackOutputId(output.id);
+      setTidyNote(
+        `Comments rewritten for the student ✓ (${json.comments} comment${json.comments === 1 ? "" : "s"}${
+          json.merged ? `, ${json.merged} that repeated folded together` : ""
+        }). Download an annotated draft to read them.`
+      );
+    } catch {
+      setFeedbackError("Network error — could not reach the server.");
+    } finally {
+      setTidying(false);
+    }
+  }
+
   // Saves what is on screen. Autosave calls it a moment after each change; Approve
   // and the downloads call it first. The screen is never replaced by the reply, so
   // typing during a save is not lost.
@@ -540,7 +589,7 @@ export function UploadAndOutputsClient({
   }
 
   // Saves first, so the PDF carries every edit on screen, then downloads.
-  async function downloadPdf(version: "teacher" | "student" | "student-feedback") {
+  async function downloadPdf(version: "teacher" | "student" | "student-visible" | "student-feedback") {
     // The PDF is built from what is saved, so a failed save would hand out a stale copy.
     if (!(await saveFeedback())) {
       setFeedbackError("Your latest changes could not be saved, so the PDF was not downloaded — try again in a moment.");
@@ -574,46 +623,166 @@ export function UploadAndOutputsClient({
     }
   }
 
+  // Marking a final takes minutes, so it runs in the app and this page polls for it:
+  // closing the page or losing the connection does not lose the work.
+  const [marksStage, setMarksStage] = useState<string | null>(null);
+  const marksTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  function takeFinalRun(run: { state: string; stage?: string; error?: string; output?: IaOutputRow }) {
+    if (run.state === "running") {
+      setGeneratingMarks(true);
+      setMarksStage(run.stage ?? null);
+      marksTimer.current = setTimeout(pollFinalRun, 5000);
+      return;
+    }
+    setGeneratingMarks(false);
+    setMarksStage(null);
+    if (run.state === "error") {
+      setMarksError(run.error ?? "The marking failed.");
+      return;
+    }
+    if (!run.output) return;
+    setMarks(injectNameFinalMarks(run.output.content as IaFinalMarks, studentName, pseudonym));
+    setMarksOutputId(run.output.id);
+    setMarksStatus(run.output.status);
+    router.refresh();
+  }
+
+  async function pollFinalRun() {
+    try {
+      const res = await fetch(`/api/ia/final-marks/run?explorationId=${explorationId}`, { cache: "no-store" });
+      const json = await res.json().catch(() => null);
+      if (!res.ok || !json) {
+        marksTimer.current = setTimeout(pollFinalRun, 8000);
+        return;
+      }
+      if (!json.run) {
+        setGeneratingMarks(false);
+        setMarksStage(null);
+        return;
+      }
+      takeFinalRun(json.run);
+    } catch {
+      marksTimer.current = setTimeout(pollFinalRun, 8000);
+    }
+  }
+
   async function generateMarks() {
+    if (marks && !window.confirm("Mark this final again? The marks below, with any changes you made, are replaced by new proposals.")) return;
     setGeneratingMarks(true);
+    setMarksStage("math");
     setMarksError(null);
     try {
-      const res = await fetch("/api/ia/final-marks/generate", {
+      const res = await fetch("/api/ia/final-marks/run", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ explorationId }),
       });
       const json = await res.json().catch(() => null);
       if (!res.ok) {
-        setMarksError((json && json.error) ?? `Failed to generate marks (${res.status}).`);
+        setGeneratingMarks(false);
+        setMarksStage(null);
+        setMarksError((json && json.error) ?? `Failed to mark the final (${res.status}).`);
         return;
       }
-      const output = json.output as IaOutputRow;
-      setMarks(injectNameFinalMarks(output.content as IaFinalMarks, studentName, pseudonym));
-      setMarksOutputId(output.id);
-      setMarksStatus(output.status);
-      router.refresh();
+      takeFinalRun(json.run);
     } catch {
-      setMarksError("Network error — could not reach the server.");
-    } finally {
       setGeneratingMarks(false);
+      setMarksStage(null);
+      setMarksError("Network error — could not reach the server.");
     }
   }
 
-  async function saveMarks() {
-    if (!marks || marksOutputId == null) return;
+  // A marking started earlier (this page was closed or reloaded meanwhile) is picked up again.
+  useEffect(() => {
+    void pollFinalRun();
+    return () => {
+      if (marksTimer.current) clearTimeout(marksTimer.current);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [explorationId]);
+
+  /** `next` saves marks that are not in state yet (a highlight just added or taken off). */
+  async function saveMarks(next?: IaFinalMarks): Promise<boolean> {
+    const content = next ?? marks;
+    if (!content || marksOutputId == null) return false;
     setSavingMarks(true);
     try {
       const res = await fetch("/api/ia/final-marks/save", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ outputId: marksOutputId, content: marks }),
+        body: JSON.stringify({ outputId: marksOutputId, content }),
       });
-      const json = await res.json().catch(() => null);
-      if (res.ok) setMarks(json.output.content as IaFinalMarks);
+      if (!res.ok) setMarksError(`Not saved (error ${res.status}).`);
+      return res.ok;
+    } catch {
+      setMarksError("Not saved — could not reach the app.");
+      return false;
     } finally {
       setSavingMarks(false);
     }
+  }
+
+  // The final's highlights: the evidence for each mark. Adding or removing one is
+  // saved at once, and the page data is read again so words are found on the page.
+  const [finalActiveId, setFinalActiveId] = useState<string | null>(null);
+  const serverFinalLocated = finalView && finalDoc && finalView.documentId === finalDoc.id ? finalView.located : {};
+  const finalLocated: Record<string, LocatedTarget> = {
+    ...serverFinalLocated,
+    ...Object.fromEntries(
+      finalTargets(marks)
+        .filter((t) => t.box)
+        .map((t) => [t.id, { page: t.box!.page, boxes: [t.box!.box], exact: true }])
+    ),
+  };
+  function changeEvidence(change: (m: IaFinalMarks) => IaFinalMarks) {
+    if (!marks) return;
+    const next = change(marks);
+    setMarks(next);
+    void saveMarks(next).then((ok) => {
+      if (ok) router.refresh();
+    });
+  }
+  function addFinalEvidence(criterion: string, h: Omit<IaOwnHighlight, "id">) {
+    changeEvidence((m) => ({
+      ...m,
+      criteria: m.criteria.map((c) =>
+        c.criterion === criterion
+          ? {
+              ...c,
+              evidence: [
+                ...c.evidence,
+                h.box && h.page
+                  ? { quote: "", location: `p. ${h.page}`, why: h.comment, own: true, page: h.page, box: h.box }
+                  : { quote: h.quote ?? "", location: "", why: h.comment, own: true },
+              ],
+            }
+          : c
+      ),
+    }));
+  }
+  function removeFinalEvidence(id: string) {
+    const m = /^ev-([^-]+)-(\d+)$/.exec(id);
+    if (!m) return;
+    const [, key, i] = m;
+    changeEvidence((prev) => ({
+      ...prev,
+      criteria: prev.criteria.map((c) =>
+        c.criterion === key ? { ...c, evidence: c.evidence.map((e, k) => (k === Number(i) ? { ...e, removed: true } : e)) } : c
+      ),
+    }));
+    setFinalActiveId(null);
+  }
+
+  /** Saves first, so the file is built from the marks as they are on screen. */
+  async function downloadFinalPdf(which: "teacher" | "moderator" | "notes") {
+    if (!(await saveMarks())) return;
+    const a = document.createElement("a");
+    a.href = `/api/ia/final-marks/pdf?explorationId=${explorationId}&which=${which}`;
+    a.download = "";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
   }
 
   async function approveMarks() {
@@ -642,7 +811,7 @@ export function UploadAndOutputsClient({
     <IaSchemeContext.Provider value={{ criteria, total: iaTotal }}>
     <div className="space-y-8">
       {/* Draft */}
-      <section className="rounded-lg border border-slate-200 bg-white p-4">
+      <section className="look-panel rounded-lg border border-slate-200 bg-white p-4">
         <h2 className="text-lg font-semibold">Draft</h2>
         <div className="mt-2 flex flex-wrap items-center gap-3 text-sm">
           {draftDoc ? (
@@ -988,7 +1157,36 @@ export function UploadAndOutputsClient({
                     >
                       Annotated draft
                     </button>
+                    <button
+                      type="button"
+                      onClick={() => downloadPdf("student-visible")}
+                      disabled={savingFeedback}
+                      title="The same comments printed in the margins beside the draft, colour-coded and numbered to match their highlights. Nothing to click, so it also works on paper."
+                      className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium hover:bg-slate-100 disabled:opacity-50"
+                    >
+                      Annotated draft, comments printed
+                    </button>
+                    <button
+                      type="button"
+                      onClick={tidyComments}
+                      disabled={savingFeedback || tidying || !hasCriteria}
+                      aria-busy={tidying}
+                      title="Puts the comments on both annotated drafts in plain words for the student and folds comments that say the same thing into one. Levels, written feedback and approval are not changed. Your own notes are kept as you wrote them."
+                      className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium hover:bg-slate-100 disabled:opacity-50"
+                    >
+                      {tidying
+                        ? "Rewriting the comments… (about a minute)"
+                        : feedback?.studentMergesAt
+                          ? "Rewrite the comments for the student again"
+                          : "Rewrite the comments for the student"}
+                    </button>
                   </span>
+                  {(tidyNote || (hasCriteria && !feedback?.studentMergesAt)) && (
+                    <p className={`w-full text-xs ${tidyNote ? "text-emerald-700" : "text-amber-700"}`}>
+                      {tidyNote ??
+                        "The comments on the annotated drafts are still in the tool's own wording, and some repeat. “Rewrite the comments for the student” puts them in plain words, once each."}
+                    </p>
+                  )}
                 </div>
             )}
           </div>
@@ -996,7 +1194,7 @@ export function UploadAndOutputsClient({
       </section>
 
       {/* Final */}
-      <section className="rounded-lg border border-slate-200 bg-white p-4">
+      <section className="look-panel rounded-lg border border-slate-200 bg-white p-4">
         <h2 className="text-lg font-semibold">Final submission</h2>
         <div className="mt-2 flex flex-wrap items-center gap-3 text-sm">
           {finalDoc ? (
@@ -1022,12 +1220,55 @@ export function UploadAndOutputsClient({
               disabled={generatingMarks}
               className="rounded-md bg-slate-900 px-3 py-1.5 text-sm font-medium text-white hover:bg-slate-700 disabled:opacity-50"
             >
-              {generatingMarks ? "Generating…" : marks ? "Regenerate marks" : "Generate final marks"}
+              {generatingMarks
+                ? FINAL_STAGE_WORDS[marksStage ?? "math"] ?? "Marking…"
+                : marks
+                  ? "Mark the final again"
+                  : "Mark the final"}
             </button>
+            <p className="mt-2 text-xs text-slate-500">
+              {mathematics ? "Rechecks the mathematics, looks" : "Looks"} for what was done about the draft feedback,
+              then marks against the rubric{mathematics ? " and the checklist" : ""}. It takes a few minutes. The
+              evidence and justification are written for the IB moderator, not for the student.
+            </p>
             {marksError && <p className="mt-2 text-sm text-rose-700">{marksError}</p>}
 
             {marks && (
               <div className="mt-4 space-y-4">
+                {finalView && finalDoc && finalView.documentId === finalDoc.id ? (
+                  <div className="h-[80vh] min-h-[34rem]">
+                    <DraftViewer
+                      documentId={finalView.documentId}
+                      pageCount={finalView.pageCount}
+                      targets={finalTargets(marks)}
+                      located={finalLocated}
+                      activeId={finalActiveId}
+                      onSelect={setFinalActiveId}
+                      {...(mathematics ? {} : { names: Object.fromEntries(criteria.map((c) => [c.key, c.name])) })}
+                      canRemove={(id) => /^ev-/.test(id)}
+                      onRemove={removeFinalEvidence}
+                      addable={{
+                        criteria: marks.criteria.map((c) => ({ key: c.criterion, name: nameOf(c.criterion) })),
+                        onAdd: addFinalEvidence,
+                      }}
+                      moderator
+                    />
+                  </div>
+                ) : (
+                  /\.docx?$/i.test(finalDoc.original_name ?? "") && (
+                    <p className="rounded-md border border-slate-200 bg-slate-50 p-2 text-xs text-slate-600">
+                      This final is a Word file, so it cannot be shown or annotated here. Save it as a PDF and use
+                      &ldquo;Re-upload final&rdquo; to get the highlights and the moderator copy.
+                    </p>
+                  )
+                )}
+                <p className="text-xs text-slate-500">
+                  Each highlight is evidence for a mark and is printed, with its reason, in the margin of the moderator
+                  copy. Use &ldquo;+ Add a highlight&rdquo; for your own, click one and &ldquo;Remove this
+                  highlight&rdquo; to take it off, and edit any reason under its criterion below.
+                </p>
+                <FinalFollowUp marks={marks} nameOf={nameOf} />
+                <FinalMathRecheck marks={marks} />
                 {marks.criteria.map((c, idx) => (
                   <CriterionMarkPanel
                     key={c.criterion}
@@ -1053,7 +1294,7 @@ export function UploadAndOutputsClient({
                 <div className="flex items-center gap-3">
                   <button
                     type="button"
-                    onClick={saveMarks}
+                    onClick={() => void saveMarks()}
                     disabled={savingMarks}
                     className="rounded-md border border-slate-300 px-3 py-1.5 text-sm font-medium hover:bg-slate-100 disabled:opacity-50"
                   >
@@ -1066,6 +1307,40 @@ export function UploadAndOutputsClient({
                     className="rounded-md bg-emerald-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-emerald-700 disabled:opacity-50"
                   >
                     {marksStatus === "approved" ? "Approved ✓" : approvingMarks ? "Approving…" : "Approve marks"}
+                  </button>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 text-sm">
+                  <span className="text-slate-600">Download:</span>
+                  <button
+                    type="button"
+                    onClick={() => void downloadFinalPdf("teacher")}
+                    disabled={savingMarks}
+                    title="For you: the annotated final, then the marks beside the draft levels, what was done about the draft feedback, the math recheck and the authenticity notes."
+                    className="rounded-md border border-slate-300 px-3 py-1.5 font-medium hover:bg-slate-100 disabled:opacity-50"
+                  >
+                    Teacher copy
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void downloadFinalPdf("moderator")}
+                    disabled={savingMarks || !finalView}
+                    title={
+                      finalView
+                        ? "For the IB: the final with the evidence for each mark highlighted and explained in the margin. No name, no advice, none of your notes."
+                        : "The final has to be a PDF to be annotated."
+                    }
+                    className="rounded-md border border-slate-300 px-3 py-1.5 font-medium hover:bg-slate-100 disabled:opacity-50"
+                  >
+                    Moderator copy
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void downloadFinalPdf("notes")}
+                    disabled={savingMarks}
+                    title="For the IB: the marks and the comment for each criterion, on a separate page."
+                    className="rounded-md border border-slate-300 px-3 py-1.5 font-medium hover:bg-slate-100 disabled:opacity-50"
+                  >
+                    Moderator notes
                   </button>
                 </div>
               </div>
@@ -1400,16 +1675,58 @@ function CriterionMarkPanel({
         </select>
       </div>
       <div className="mt-2 space-y-1 text-sm">
-        {mark.evidence.map((e, i) => (
-          <p key={i} className="text-slate-700">
-            <span className="font-medium">&ldquo;{e.quote}&rdquo;</span> — {e.location}
-          </p>
-        ))}
+        {mark.evidence.map((e, i) => {
+          const set = (patch: Partial<IaEvidence>) =>
+            onChange({ ...mark, evidence: mark.evidence.map((x, k) => (k === i ? { ...x, ...patch } : x)) });
+          if (e.removed) {
+            return (
+              <p key={i} className="text-xs text-slate-400">
+                <span className="line-through">{e.box ? `Marked area, ${e.location}` : `“${e.quote}”`}</span>{" "}
+                <button type="button" onClick={() => set({ removed: false })} className="underline">
+                  Put back
+                </button>
+              </p>
+            );
+          }
+          return (
+            <div key={i} className="rounded border border-slate-200 bg-white p-2 text-slate-700">
+              <p>
+                {e.box ? (
+                  <span className="font-medium">Marked area</span>
+                ) : (
+                  <span className="font-medium">&ldquo;{e.quote}&rdquo;</span>
+                )}
+                {e.location ? ` — ${e.location}` : ""}
+                {e.own && <span className="ml-1 rounded bg-slate-100 px-1 text-[11px] text-slate-600">yours</span>}
+                <button
+                  type="button"
+                  onClick={() => set({ removed: true })}
+                  className="ml-2 text-xs text-rose-700 underline"
+                  title="Takes this highlight off the final and out of the moderator copy"
+                >
+                  Remove
+                </button>
+              </p>
+              <textarea
+                value={e.why ?? ""}
+                onChange={(ev) => set({ why: ev.target.value })}
+                rows={2}
+                placeholder="What this shows for the criterion (printed beside the highlight)"
+                className="mt-1 block w-full rounded border border-slate-300 px-2 py-1 text-sm"
+              />
+            </div>
+          );
+        })}
       </div>
-      <p className="mt-2 text-sm text-slate-700">
-        <span className="font-medium">Justification: </span>
-        {mark.justification}
-      </p>
+      <label className="mt-2 block text-sm font-medium text-slate-700">
+        Justification (goes to the moderator; change it if you change the mark)
+        <textarea
+          value={mark.justification}
+          onChange={(e) => onChange({ ...mark, justification: e.target.value })}
+          rows={3}
+          className="mt-1 block w-full rounded border border-slate-300 px-2 py-1 text-sm font-normal text-slate-800"
+        />
+      </label>
     </div>
   );
 }
@@ -1431,7 +1748,7 @@ function DraftFinalDelta({ feedback, marks }: { feedback: IaDraftFeedback; marks
   const totalDelta = rows.reduce((s, r) => s + r.delta, 0);
 
   return (
-    <section className="rounded-lg border border-slate-200 bg-white p-4">
+    <section className="look-panel rounded-lg border border-slate-200 bg-white p-4">
       <h2 className="text-lg font-semibold">Draft → final progress</h2>
       <p className="mt-1 text-sm text-slate-600">
         How each criterion moved from the level evidenced in the draft to the final mark — a quick read

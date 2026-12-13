@@ -89,7 +89,7 @@ export function MarksSummary({
           const chipTitle = difference
             ? `Your sheet says ${difference.sheet}; the app has ${difference.current}. Click to check.`
             : review
-            ? "A part the AI couldn't read ([?]) still to fix — click to open it. Grading waits for it."
+            ? "A part the AI couldn't read ([?]) — click to open it. It is marked without that part, so check the mark."
             : `Show question ${question.number}`;
           return (
             <span key={question.id} className="inline-flex items-center whitespace-nowrap">
@@ -138,11 +138,11 @@ export function MarksSummary({
       </div>
 
       {reviewCount > 0 && (
-        <p className="mt-2 text-xs text-slate-600">
+        <p className="look-hide mt-2 text-xs text-slate-600">
           <span className="rounded bg-amber-100 px-1 font-semibold text-amber-900">
             {reviewCount} question{reviewCount === 1 ? "" : "s"} to check
           </span>{" "}
-          — each has a part the AI couldn&apos;t read ([?]), which grading waits for. Click one to open it.
+          — each has a part the AI couldn&apos;t read ([?]), even on a second look. Marking goes ahead without that part; check these marks, and mark the question again if you fix the line and it matters.
         </p>
       )}
 

@@ -1,11 +1,15 @@
 import Link from "next/link";
 import { Breadcrumb } from "@/app/_components/Breadcrumb";
+import { LookHeader } from "@/app/_components/LookHeader";
+import { LookStats } from "@/app/_components/LookStats";
+import { LOOK_PILL, LOOK_PILL_PRIMARY } from "@/lib/look";
 import { dpCourseYear } from "@/lib/assessment/course";
 import { getClassesByProgramme, getIaExplorationByStudent, getLatestIaDocument, getLatestIaOutput, listIaDeadlines, listIaProgress, listStudentsShown } from "@/lib/db/queries";
 import { DeadlineEditor } from "./_components/DeadlineEditor";
 import { IaRoster, type RosterRow } from "./_components/IaRoster";
 import { IaBatchUpload, type BatchStudent } from "./_components/IaBatchUpload";
-import { IaClassFeedback, type ClassFeedbackRow } from "./_components/IaClassFeedback";
+import type { ClassFeedbackRow } from "./_components/useClassRun";
+import { IaDownloadAll } from "./_components/IaDownloadAll";
 import type { IaDraftFeedback } from "@/lib/types";
 import { iaSchemeForClass } from "@/lib/ia/scheme";
 import { feedbackMathState } from "@/lib/ia/feedback-state";
@@ -63,7 +67,12 @@ export default async function IaPage({
     const feedback = exploration ? getLatestIaOutput(exploration.id, "draft_feedback") : undefined;
     const content = feedback?.content as IaDraftFeedback | undefined;
     const math = content?.mathCheck;
+    const final = exploration ? getLatestIaDocument(exploration.id, "final") : undefined;
+    const marks = exploration ? getLatestIaOutput(exploration.id, "final_marks") : undefined;
     return {
+      finalAt: final?.uploaded_at ?? null,
+      marksAt: marks?.created_at ?? null,
+      marksApproved: marks?.status === "approved",
       studentId: student.id,
       name: student.name,
       explorationId: exploration?.id ?? null,
@@ -83,10 +92,48 @@ export default async function IaPage({
     };
   });
 
+  // Students whose feedback was written for their latest draft: what "Download all" holds.
+  let downloadReady = 0;
+  let downloadApproved = 0;
+  for (const student of students) {
+    const exploration = getIaExplorationByStudent(student.id);
+    if (!exploration) continue;
+    const draft = getLatestIaDocument(exploration.id, "draft");
+    const feedback = getLatestIaOutput(exploration.id, "draft_feedback");
+    const content = feedback?.content as IaDraftFeedback | undefined;
+    if (!draft || !feedback || (content?.criteria?.length ?? 0) === 0 || feedback.created_at < draft.uploaded_at) continue;
+    downloadReady++;
+    if (feedback.status === "approved") downloadApproved++;
+  }
+
   return (
     <div className="space-y-8">
-      <Breadcrumb items={[{ label: "Internal Assessment" }]} />
-      <div>
+      <LookHeader
+        eyebrow={selectedClass ? `Internal Assessment · ${selectedClass.name}` : "Internal Assessment"}
+        title="Internal Assessment"
+      >
+        {selectedClass && (
+          <>
+            <a href="#deadlines" className={LOOK_PILL}>
+              Class deadlines
+            </a>
+            {scheme.ready && (
+              <>
+                <a href="#download" className={LOOK_PILL}>
+                  Download all feedback
+                </a>
+                <a href="#students" className={LOOK_PILL_PRIMARY}>
+                  Run draft feedback
+                </a>
+              </>
+            )}
+          </>
+        )}
+      </LookHeader>
+      <div className="look-hide">
+        <Breadcrumb items={[{ label: "Internal Assessment" }]} />
+      </div>
+      <div className="look-hide">
         <h1 className="text-2xl font-semibold tracking-tight">Internal Assessment</h1>
         <p className="mt-2 text-slate-600">
           Track topic, draft feedback, and final marking milestones for DP classes.
@@ -127,7 +174,22 @@ export default async function IaPage({
                   work as usual.
                 </p>
               )}
-              <section>
+              {(() => {
+                const done = (m: "draft_submitted" | "feedback_given" | "final_submitted" | "marked") =>
+                  rows.filter((r) => r.doneMap[m]).length;
+                const of = `of ${rows.length} student${rows.length === 1 ? "" : "s"}`;
+                return (
+                  <LookStats
+                    stats={[
+                      { label: "Drafts submitted", value: String(done("draft_submitted")), note: of, tone: "teal" },
+                      { label: "Feedback given", value: String(done("feedback_given")), note: of, tone: "teal" },
+                      { label: "Final submitted", value: String(done("final_submitted")), note: of, tone: "amber" },
+                      { label: "Marked", value: String(done("marked")), note: of, tone: "navy" },
+                    ]}
+                  />
+                );
+              })()}
+              <section id="students" className="look-panel scroll-mt-4">
                 <h2 className="text-lg font-medium">Students ({rows.length})</h2>
                 <IaRoster
                   key={rows.map((r) => r.topic).join("\u0000")}
@@ -135,21 +197,27 @@ export default async function IaPage({
                   deadlineMap={deadlineMap}
                   classId={selectedClass.id}
                   {...(scheme.mathematics ? {} : { criteria: scheme.criteria, total: scheme.total })}
+                  {...(scheme.ready ? { feedback: feedbackRows } : {})}
+                  mathematics={scheme.mathematics}
                 />
               </section>
 
               <IaBatchUpload key={selectedClass.id} students={batchStudents} />
 
               {scheme.ready && (
-                <IaClassFeedback
-                  key={`fb-${selectedClass.id}`}
-                  rows={feedbackRows}
-                  classId={selectedClass.id}
-                  mathematics={scheme.mathematics}
-                />
+                <div id="download" className="scroll-mt-4">
+                  <IaDownloadAll
+                    key={`dl-${selectedClass.id}`}
+                    classId={selectedClass.id}
+                    ready={downloadReady}
+                    approved={downloadApproved}
+                    finalsReady={feedbackRows.filter((r) => r.finalAt && r.marksAt && r.marksAt >= r.finalAt).length}
+                    finalsApproved={feedbackRows.filter((r) => r.finalAt && r.marksAt && r.marksAt >= r.finalAt && r.marksApproved).length}
+                  />
+                </div>
               )}
 
-              <section>
+              <section id="deadlines" className="look-panel scroll-mt-4">
                 <h2 className="text-lg font-medium">Class deadlines</h2>
                 <DeadlineEditor classId={selectedClass.id} deadlineMap={deadlineMap} />
               </section>

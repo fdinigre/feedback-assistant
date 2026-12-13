@@ -95,7 +95,7 @@ export function AiProviderSection({ current }: { current: Provider }) {
   }
 
   return (
-    <section>
+    <section className="look-panel">
       <h2 className="text-lg font-medium">AI</h2>
       <p className="mt-1 text-sm text-slate-600">
         Which AI reads and marks the work. A switch takes effect from the next AI request — nothing

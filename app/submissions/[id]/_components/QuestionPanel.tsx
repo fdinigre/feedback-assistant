@@ -1,5 +1,6 @@
 "use client";
 
+import { useState } from "react";
 import { Help } from "@/app/_components/Help";
 import { flagBlocks, questionNeedsReview, stepIsUncertain, stepNeedsCheck } from "@/lib/submissions/review-state";
 import { canUseLineAsIs } from "@/lib/submissions/transcript-edits";
@@ -19,6 +20,48 @@ function SaveStatusNote({ status }: { status: SaveStatus | undefined }) {
     return <span className="text-xs font-medium text-emerald-700">Saved ✓</span>;
   }
   return <span className="text-xs font-medium text-rose-700">{status.message}</span>;
+}
+
+/**
+ * The final-points box. It keeps what is being typed as text, so a half mark can
+ * be typed: a number box tied straight to the mark turned "0." back into "0"
+ * before the 5 could follow it. A comma is taken as a decimal point.
+ */
+function PointsInput({
+  value,
+  max,
+  onChange,
+}: {
+  value: number;
+  max: number;
+  onChange: (points: number) => void;
+}) {
+  const [text, setText] = useState(String(value));
+  // When the mark changes from outside (another question, "Accept all"), show it,
+  // unless what is typed already means that number ("0.50" for 0.5).
+  const [seen, setSeen] = useState(value);
+  if (value !== seen) {
+    setSeen(value);
+    if (text === "" || Number(text) !== value) setText(String(value));
+  }
+  return (
+    <input
+      type="text"
+      inputMode="decimal"
+      aria-label="Final points"
+      title={`From 0 to ${max}; half marks such as 0.5 are fine`}
+      value={text}
+      onChange={(e) => {
+        const typed = e.target.value.replace(",", ".");
+        if (!/^\d*\.?\d*$/.test(typed)) return;
+        setText(typed);
+        const points = Number(typed);
+        if (typed !== "" && typed !== "." && Number.isFinite(points)) onChange(Math.min(points, max));
+      }}
+      onBlur={() => setText(String(value))}
+      className="w-24 rounded border border-slate-300 px-2 py-1 text-sm"
+    />
+  );
 }
 
 export function QuestionPanel({
@@ -211,7 +254,7 @@ export function QuestionPanel({
                 }`}
                 title={
                   stepNeedsCheck(transcript, i)
-                    ? "Part of this line couldn't be read — fix it, or mark it unreadable, before grading."
+                    ? "Part of this line couldn't be read, even on a second look. It is marked without that part — fix the line or mark it unreadable if it could change the mark."
                     : stepIsUncertain(transcript, i)
                       ? "The AI was less sure of this line — worth a glance at the scan, not required."
                       : undefined
@@ -244,8 +287,8 @@ export function QuestionPanel({
           </button>
           {transcript.steps.some((_, i) => stepNeedsCheck(transcript, i)) && (
             <p className="text-xs text-amber-700">
-              Orange lines have a part the AI couldn&apos;t read ([?]) — fix it, or mark it unreadable.
-              Grading waits for these.
+              Orange lines have a part the AI couldn&apos;t read ([?]), even on a second, closer look. The
+              paper is marked without that part; check the mark, and fix the line if it could change it.
             </p>
           )}
           {transcript.steps.some((_, i) => stepIsUncertain(transcript, i)) && (
@@ -261,8 +304,8 @@ export function QuestionPanel({
               </p>
               <p className="text-xs text-rose-700/80">
                 Fix the line above and its flag clears once no “[?]” is left in it. Or type what it says
-                here, use the line as it is, or mark it unreadable (no credit). Only a line still showing
-                “[?]” holds up grading.
+                here, use the line as it is, or mark it unreadable (no credit). Marking does not wait: a line
+                still showing “[?]” is marked on what could be read, and its question stays flagged to check.
               </p>
               {transcript.illegible.map((flag, i) => {
                 if (transcript.steps[flag.stepIndex]?.omitted) return null;
@@ -439,14 +482,10 @@ export function QuestionPanel({
 
           <div className="mt-3 flex items-center gap-2">
             <label className="text-xs font-medium text-slate-600">Final points</label>
-            <input
-              type="number"
-              min={0}
-              max={question.max_points}
-              step="any"
+            <PointsInput
               value={effectivePoints(grading)}
-              onChange={(e) => onFinalPointsChange(Number(e.target.value))}
-              className="w-24 rounded border border-slate-300 px-2 py-1 text-sm"
+              max={question.max_points}
+              onChange={onFinalPointsChange}
             />
             <button
               type="button"

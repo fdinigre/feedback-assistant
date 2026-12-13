@@ -4,7 +4,7 @@
 // Pure (no mupdf, no DB): the browser uses it to decide what to show from the
 // feedback as it is being edited; the server uses it to know what to locate.
 
-import type { IaChecklistStatus, IaDraftFeedback } from "@/lib/types";
+import type { IaChecklistStatus, IaDraftFeedback, IaFinalMarks } from "@/lib/types";
 
 export type TargetCategory = "A" | "B" | "C" | "D" | "E" | "M";
 export type FeedbackTarget = {
@@ -67,5 +67,30 @@ export function feedbackTargets(fb: IaDraftFeedback | null | undefined): Feedbac
     if (f.quote?.trim())
       out.push({ id: mathId(i), category: "M", quote: f.quote, location: f.location, visible: !f.dismissed, label: `Math · ${f.severity}` });
   });
+  return out;
+}
+
+/**
+ * The highlights on a FINAL: the evidence for each mark (the AI's, and what the
+ * teacher added herself), with the same ids as a draft's evidence. A removed item
+ * stays in the list, not visible, so the others keep their ids.
+ */
+export function finalTargets(marks: IaFinalMarks | null | undefined): FeedbackTarget[] {
+  const out: FeedbackTarget[] = [];
+  for (const c of marks?.criteria ?? []) {
+    (c.evidence ?? []).forEach((e, i) => {
+      const box = e.box && e.page ? { page: e.page, box: e.box } : undefined;
+      if (!box && !e.quote?.trim()) return;
+      out.push({
+        id: evidenceId(c.criterion, i),
+        category: c.criterion as TargetCategory,
+        quote: box ? "" : e.quote,
+        location: e.location ?? "",
+        visible: !e.removed,
+        label: `${c.criterion} · ${e.why ?? "evidence"}`,
+        ...(box ? { box } : {}),
+      });
+    });
+  }
   return out;
 }

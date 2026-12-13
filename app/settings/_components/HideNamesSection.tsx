@@ -11,7 +11,7 @@ import { setHideNamesAction } from "../actions";
 export function HideNamesSection({ hidden }: { hidden: boolean }) {
   const [pending, start] = useTransition();
   return (
-    <section id="names" className="scroll-mt-4 rounded-lg border border-slate-200 bg-white p-6">
+    <section id="names" className="look-panel scroll-mt-4 rounded-lg border border-slate-200 bg-white p-6">
       <h2 className="text-lg font-semibold">Hide student names on screen</h2>
       <p className="mt-1 text-sm text-slate-700">
         For when you show your screen to someone else. Every student name the app shows becomes that

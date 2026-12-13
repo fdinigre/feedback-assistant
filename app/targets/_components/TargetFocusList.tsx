@@ -1,6 +1,14 @@
 "use client";
 
 import { useMemo, useState } from "react";
+import { LookStats } from "@/app/_components/LookStats";
+import {
+  COUNT_CHIP_AMBER,
+  COUNT_CHIP_BLUE,
+  COUNT_CHIP_GREY,
+  COUNT_CHIP_RED,
+  COUNT_CHIP_TEAL,
+} from "@/app/students/_components/CommonMistakes";
 
 export type FocusRow = {
   id: string;
@@ -155,8 +163,31 @@ export function TargetFocusList({
   }
 
   return (
-    <div className="space-y-6">
-      <div className="space-y-3 rounded-lg border border-slate-200 bg-white p-4">
+    <div className="look-targets space-y-6">
+      <LookStats
+        className="look-targets-wide"
+        stats={[
+          {
+            label: "Targets found",
+            value: String(rows.length),
+            note: `showing ${shown.length} of ${rows.length}`,
+            tone: "navy",
+          },
+          {
+            label: "Still on the latest paper",
+            value: String(rows.filter((r) => r.activeNow > 0).length),
+            note: "targets not yet behind them",
+            tone: "amber",
+          },
+          {
+            label: "Ticked to teach",
+            value: String(pickedCount),
+            note: pickedCount === 0 ? "tick some below" : "ready for a review task",
+            tone: "teal",
+          },
+        ]}
+      />
+      <div className="look-task look-keep space-y-3 rounded-lg border border-slate-200 bg-white p-4">
         <p className="text-sm text-slate-600">
           Tick the targets to teach, then write a prompt for a review task. Copy it into Claude or Gemini: it
           asks for a printable worksheet with worked examples, proper notation and an answer key. No student
@@ -322,9 +353,10 @@ export function TargetFocusList({
                 </p>
                 <p className="mt-1 text-xs text-slate-500">
                   {r.skillName} · {r.mistakes} mistake{r.mistakes === 1 ? "" : "s"} on {r.tasks.length} task
-                  {r.tasks.length === 1 ? "" : "s"} ({r.tasks.join(", ")})
+                  {r.tasks.length === 1 ? "" : "s"}
+                  <span className="look-hide"> ({r.tasks.join(", ")})</span>
                 </p>
-                <p className="mt-1 text-xs font-medium">
+                <p className="look-hide mt-1 text-xs font-medium">
                   {single ? (
                     r.activeNow > 0 ? (
                       <span className="text-amber-700">On the latest paper</span>
@@ -375,6 +407,36 @@ export function TargetFocusList({
                     ))}
                   </ul>
                 </details>
+              </div>
+              {/* New look: the counts as chips at the end of the row. */}
+              <div className="look-only flex shrink-0 flex-col items-end gap-1.5">
+                {single ? (
+                  r.activeNow > 0 ? (
+                    <span className={COUNT_CHIP_AMBER}>On the latest paper</span>
+                  ) : (
+                    <span className={COUNT_CHIP_TEAL}>Not on the latest paper</span>
+                  )
+                ) : (
+                  <>
+                    <span className={COUNT_CHIP_BLUE}>
+                      {r.students.length} student{r.students.length === 1 ? "" : "s"}
+                    </span>
+                    <span
+                      className={
+                        r.activeNow === 0
+                          ? COUNT_CHIP_TEAL
+                          : r.activeNow * 2 > r.students.length
+                            ? COUNT_CHIP_RED
+                            : COUNT_CHIP_AMBER
+                      }
+                    >
+                      {r.activeNow} still on latest
+                    </span>
+                  </>
+                )}
+                <span className={COUNT_CHIP_GREY}>
+                  {r.mistakes} mistake{r.mistakes === 1 ? "" : "s"}
+                </span>
               </div>
             </div>
           </li>

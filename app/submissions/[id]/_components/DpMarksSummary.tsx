@@ -90,7 +90,7 @@ export function DpMarksSummary({
                         .map((d) => `${sheetQuestionLabel(d.questionNumber, d.part)} yours ${d.sheet}, app ${d.current}`)
                         .join("; ")}. Click to check.`
                     : review
-                      ? "A part the AI couldn't read ([?]) still to fix — click to open it. Grading waits for it."
+                      ? "A part the AI couldn't read ([?]) — click to open it. It is marked without that part, so check the mark."
                       : `Show question ${question.number}`
                 }
                 aria-pressed={selected}
@@ -131,7 +131,7 @@ export function DpMarksSummary({
           <span className="rounded bg-amber-100 px-1 font-semibold text-amber-900">
             {reviewCount} question{reviewCount === 1 ? "" : "s"} to check
           </span>{" "}
-          — each has a part the AI couldn&apos;t read ([?]), which grading waits for. Click one to open it.
+          — each has a part the AI couldn&apos;t read ([?]), even on a second look. Marking goes ahead without that part; check these marks, and mark the question again if you fix the line and it matters.
         </p>
       )}
 

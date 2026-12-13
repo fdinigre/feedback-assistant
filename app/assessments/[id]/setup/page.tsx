@@ -278,7 +278,7 @@ export default async function AssessmentSetupPage({
       {/* How the work comes in is part of setting the task up, so it is said here
           like any other setting — with the one change that can be made after the
           fact (a task set up as a test that is really a project) beside it. */}
-      <section className="mt-8">
+      <section className="look-panel mt-8">
         <h2 id="setup-handin" className="scroll-mt-4 text-lg font-semibold text-slate-900">
           How the work is handed in
         </h2>
@@ -299,7 +299,7 @@ export default async function AssessmentSetupPage({
       {/* Criteria, for when one was missed when the assessment was created. A
           points-only test is not marked on criteria at all. */}
       {!fmTest && (
-        <section className="mt-8">
+        <section className="look-panel mt-8">
           <h2 id="setup-criteria" className="scroll-mt-4 text-lg font-semibold text-slate-900">Criteria</h2>
           <CriteriaEditor
             assessmentId={assessmentId}
@@ -321,7 +321,7 @@ export default async function AssessmentSetupPage({
 
       {isRubricTask ? (
         /* A B/D task: every document it came with, read by the grader beside the work. */
-        <section className="mt-8">
+        <section className="look-panel mt-8">
           <h2 id="setup-documents" className="scroll-mt-4 text-lg font-semibold text-slate-900">Task documents</h2>
           <p className="mt-1 text-sm text-slate-600">
             Everything this task came with. The grader reads all of them beside every
@@ -359,7 +359,7 @@ export default async function AssessmentSetupPage({
       ) : (
         /* The blank test comes first: it fills the question list in, and the
            name mask is far easier to place once its pages can be previewed. */
-        <section className="mt-8">
+        <section className="look-panel mt-8">
           <h2 className="text-lg font-semibold text-slate-900">Blank test<Help term="blankTest" label="a blank test" /></h2>
           {assessment.paper_file && (
             <p className="mt-1 text-sm text-emerald-700">
@@ -376,7 +376,7 @@ export default async function AssessmentSetupPage({
       {/* Name mask. A project is typed files: names in the text are taken out as it
           is read, and a page with a name on it is never sent as an image. */}
       {!project && (
-      <section className="mt-10">
+      <section className="look-panel mt-10">
         <h2 id="setup-mask" className="scroll-mt-4 text-lg font-semibold text-slate-900">Name mask<Help term="nameMask" label="a name mask" /></h2>
         <p className="mt-1 text-sm text-slate-600">
           Defines the region blacked out before a scan is sent to the AI. Page 1 is required; add a
@@ -416,7 +416,7 @@ export default async function AssessmentSetupPage({
       )}
 
       {/* Report instructions */}
-      <section className="mt-10">
+      <section className="look-panel mt-10">
         <h2 className="text-lg font-semibold text-slate-900">
           Report instructions <span className="text-sm font-normal text-slate-500">(optional)</span>
         </h2>
@@ -598,7 +598,7 @@ export default async function AssessmentSetupPage({
       {/* Level thresholds — Criterion A only; B/C/D are marked against the rubric,
           and a points-only test has no levels at all. */}
       {usesLevelThresholds(assessment) && (
-      <section className="mt-10">
+      <section className="look-panel mt-10">
         <h2 id="setup-thresholds" className="scroll-mt-4 text-lg font-semibold text-slate-900">Level thresholds<Help term="levelThresholds" label="a level threshold" /></h2>
         <p className="mt-1 text-sm text-slate-600">
           Minimum points needed to reach each Criterion A level (1-8), following your existing
@@ -609,7 +609,7 @@ export default async function AssessmentSetupPage({
       )}
 
       {/* Worked solution */}
-      <section className="mt-10">
+      <section className="look-panel mt-10">
         <h2 id="setup-key" className="scroll-mt-4 text-lg font-semibold text-slate-900">
           {fmTest ? "Answer key" : "Worked solution"}
           <Help term={fmTest ? "answerKey" : "workedSolution"} label={fmTest ? "an answer key" : "a worked solution"} />
@@ -668,7 +668,7 @@ export default async function AssessmentSetupPage({
 
       {/* Rubrics */}
       {rubricCriteria.length > 0 && (
-        <section className="mt-10">
+        <section className="look-panel mt-10">
           <h2 id="setup-rubric" className="scroll-mt-4 text-lg font-semibold text-slate-900">
             What{" "}
             {rubricCriteria.length === 1

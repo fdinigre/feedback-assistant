@@ -205,28 +205,22 @@ export function collectToddleComments(assessment: AssessmentRow): { entries: Tod
 
 export function buildToddleDocument(assessment: AssessmentRow): ToddleDocResult {
   const isDp = assessment.programme === "DP";
-  const { entries, missing } = collectToddleComments(assessment);
+  const collected = collectToddleComments(assessment);
+  // This document is for the reporting session: the comment and the levels, and
+  // nothing else. The practice prompts have a document of their own
+  // (buildPracticePromptsDocument) and stay in each student's own file.
+  const entries = collected.entries.filter((e) => e.comment);
+  const missing = [...collected.missing, ...collected.entries.filter((e) => !e.comment).map((e) => e.name)];
   const studentCount = entries.length;
   const sections = entries.map(
-    ({ name, comment, gradeLine, practicePrompt }) => `
+    ({ name, comment, gradeLine }) => `
     <section class="student">
       <div class="head">
         <h2>${escapeHtml(name)}</h2>
         ${gradeLine ? `<p class="levels">${gradeLine}</p>` : ""}
         <button class="copy" type="button">Copy comment</button>
       </div>
-      <div class="comment">${commentToHtml(comment)}</div>${
-        practicePrompt
-          ? `
-      <div class="practice-block">
-        <div class="head">
-          <p class="practice-title">${escapeHtml(PRACTICE_PROMPT_HEADING)}</p>
-          <button class="copy" type="button" data-target="practice">Copy practice prompt</button>
-        </div>
-        <div class="practice">${commentToHtml(practicePrompt)}</div>
-      </div>`
-          : ""
-      }
+      <div class="comment">${commentToHtml(comment)}</div>
     </section>`
   );
 
@@ -252,10 +246,6 @@ export function buildToddleDocument(assessment: AssessmentRow): ToddleDocResult 
           border: 1px solid #cbd5e1; border-radius: 6px; background: #fff; cursor: pointer; }
   .copy:hover { background: #f1f5f9; }
   .comment { margin-top: 10px; }
-  .practice-block { margin-top: 16px; padding-top: 10px; border-top: 1px dashed #cbd5e1; }
-  .practice-title { margin: 0; font-weight: 600; font-size: 13px; color: #334155; }
-  .practice { margin-top: 8px; }
-  .practice p { margin: 0 0 10px; }
   .comment p { margin: 0 0 10px; }
   .comment .bullets { margin: 0 0 6px; }
   /* Section headings ("What to work on:") carry the gap between sections. */
@@ -290,11 +280,104 @@ ${
 document.querySelectorAll(".copy").forEach(function (button) {
   button.addEventListener("click", function () {
     var label = button.textContent;
-    var comment = button.dataset.target === "practice"
-      ? button.closest(".practice-block").querySelector(".practice")
-      : button.closest(".student").querySelector(".comment");
+    var comment = button.closest(".student").querySelector(".comment");
     var range = document.createRange();
     range.selectNodeContents(comment);
+    var selection = window.getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+    var ok = false;
+    try { ok = document.execCommand("copy"); } catch (e) { ok = false; }
+    selection.removeAllRanges();
+    button.textContent = ok ? "Copied" : "Select and copy";
+    if (!ok) { selection.addRange(range); }
+    setTimeout(function () { button.textContent = label; }, 1800);
+  });
+});
+</script>
+</body>
+</html>`;
+
+  return { html, studentCount, missing };
+}
+
+/**
+ * Every student's "Ask AI for practice" prompt in one document, for handing the
+ * prompts out in one go. Kept apart from the Toddle comments: a prompt goes to the
+ * student's AI helper, not into Toddle, and it carries no name — the name here is
+ * only the heading that says whose it is.
+ */
+export function buildPracticePromptsDocument(assessment: AssessmentRow): ToddleDocResult {
+  const collected = collectToddleComments(assessment);
+  const entries = collected.entries.filter((e) => e.practicePrompt);
+  const missing = [...collected.missing, ...collected.entries.filter((e) => !e.practicePrompt).map((e) => e.name)];
+  const studentCount = entries.length;
+  const sections = entries.map(
+    ({ name, practicePrompt }) => `
+    <section class="student">
+      <div class="head">
+        <h2>${escapeHtml(name)}</h2>
+        <button class="copy" type="button">Copy practice prompt</button>
+      </div>
+      <div class="comment">${commentToHtml(practicePrompt)}</div>
+    </section>`
+  );
+
+  const title = `${assessment.title} — practice prompts`;
+  const html = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${escapeHtml(title)}</title>
+<style>
+  :root { color-scheme: light; }
+  body { margin: 0 auto; max-width: 820px; padding: 32px 20px 64px;
+         font: 15px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+         color: #0f172a; background: #fff; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  .meta { color: #64748b; font-size: 13px; margin: 0 0 28px; }
+  .student { border-top: 1px solid #e2e8f0; padding: 20px 0; }
+  .head { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
+  h2 { font-size: 17px; margin: 0; }
+  .copy { margin-left: auto; font: inherit; font-size: 12px; padding: 4px 10px;
+          border: 1px solid #cbd5e1; border-radius: 6px; background: #fff; cursor: pointer; }
+  .copy:hover { background: #f1f5f9; }
+  .comment { margin-top: 10px; }
+  .comment p { margin: 0 0 10px; }
+  .comment .bullets { margin: 0 0 6px; }
+  .comment .section { margin: 22px 0 6px; font-weight: 600; }
+  .comment > :first-child.section { margin-top: 0; }
+  .missing { margin-top: 32px; border-top: 1px solid #e2e8f0; padding-top: 16px;
+             color: #92400e; font-size: 13px; }
+  @media print {
+    .copy { display: none; }
+    .student { break-inside: avoid; }
+  }
+</style>
+</head>
+<body>
+<h1>${escapeHtml(assessment.title)}</h1>
+<p class="meta">
+  ${escapeHtml(PRACTICE_PROMPT_HEADING)} ·
+  ${studentCount} student${studentCount === 1 ? "" : "s"}${
+    assessment.date ? ` · ${escapeHtml(assessment.date)}` : ""
+  }
+</p>
+${sections.join("\n")}
+${
+  missing.length > 0
+    ? `<p class="missing">No practice prompt yet for: ${missing.map(escapeHtml).join(", ")}.</p>`
+    : ""
+}
+<script>
+// Copies one student's prompt as text for pasting into their AI helper.
+document.querySelectorAll(".copy").forEach(function (button) {
+  button.addEventListener("click", function () {
+    var label = button.textContent;
+    var prompt = button.closest(".student").querySelector(".comment");
+    var range = document.createRange();
+    range.selectNodeContents(prompt);
     var selection = window.getSelection();
     selection.removeAllRanges();
     selection.addRange(range);

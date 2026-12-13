@@ -145,7 +145,7 @@ export default async function ClassRosterPage({
 
       {/* Part of the class's setup: nothing is marked until its criteria are read and checked. */}
       {guideState.needed && (
-        <section id="subject-guide" className="scroll-mt-4 rounded-lg border-2 border-blue-300 bg-blue-50/40 p-5">
+        <section id="subject-guide" className="look-panel scroll-mt-4 rounded-lg border-2 border-blue-300 bg-blue-50/40 p-5">
           <h2 className="text-lg font-semibold">Finish setting up this class: its subject guide</h2>
           <p className="mt-1 text-sm text-slate-700">
             {guideState.guide
@@ -156,7 +156,7 @@ export default async function ClassRosterPage({
         </section>
       )}
 
-      <section className="space-y-3">
+      <section className="look-panel space-y-3">
         <h2 className="text-lg font-medium">Roster ({roster.length})</h2>
         {showClients && roster.length > 0 && (
           <ClientsToolbar
@@ -255,7 +255,7 @@ export default async function ClassRosterPage({
       </section>
       </details>
 
-      <section className="space-y-3">
+      <section className="look-panel space-y-3">
         <h2 className="text-lg font-medium">Gradebook</h2>
         <p className="text-sm text-slate-600">
           Every student&rsquo;s grade on each graded assessment. DP shows the 1–7 grade with its
@@ -264,7 +264,7 @@ export default async function ClassRosterPage({
         <GradebookTable gradebook={gradebook} />
       </section>
 
-      <section className="space-y-3">
+      <section className="look-panel space-y-3">
         <h2 className="text-lg font-medium">Class learning-target mastery</h2>
         <p className="text-sm text-slate-600">
           {classIsMaths ? "Prior knowledge first, then each" : "Each"} unit&rsquo;s own learning targets. Open a

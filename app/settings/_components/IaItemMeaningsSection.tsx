@@ -44,7 +44,7 @@ export function IaItemMeaningsSection({
 
   if (rubric.length === 0) return null;
   return (
-    <section>
+    <section className="look-panel">
       <h2 className="text-lg font-medium">IA checklist: what each item means</h2>
       <p className="mt-1 text-sm text-slate-600">
         Say what a checklist item means to you, in your own words. The AI judges the item by your

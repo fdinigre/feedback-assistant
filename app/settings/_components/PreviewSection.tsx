@@ -17,7 +17,7 @@ export function PreviewSection({ on }: { on: boolean }) {
   const [clearState, clearAction] = useActionState<PreviewState>(clearPreviewAction, { error: null });
 
   return (
-    <section id="preview" className="scroll-mt-4 rounded-lg border border-slate-200 bg-white p-6">
+    <section id="preview" className="look-panel scroll-mt-4 rounded-lg border border-slate-200 bg-white p-6">
       <h2 className="text-lg font-semibold">Preview as a new teacher</h2>
       <p className="mt-1 text-sm text-slate-700">
         See the app the way a colleague does the first time they open their copy: no classes, papers,
