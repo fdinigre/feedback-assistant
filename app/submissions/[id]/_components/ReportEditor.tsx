@@ -5,6 +5,7 @@ import { useLayoutEffect, useRef, useState } from "react";
 import { ReportOutputs, type ReportOutputsInfo } from "./ReportOutputs";
 import type { ReportSections, ReportStatus } from "@/lib/types";
 import { ATL_LEVELS, EVIDENCEABLE_CLUSTERS } from "@/lib/atl/rubric";
+import { MAX_STEPS, STEP_STATUSES, STEP_STATUS_LABEL } from "@/lib/report/steps";
 
 /**
  * A textarea that is always exactly as tall as what it holds.
@@ -243,6 +244,53 @@ export function ReportEditor({
         )}
       </div>
 
+      {/* The student's open next steps from earlier reports, checked against this
+          paper. Approving the report is what moves a "Shown" step to Done. */}
+      {(sections.stepChecks ?? []).length > 0 && (
+        <details className="rounded-md border border-slate-200 bg-slate-50 p-3" open>
+          <summary className="cursor-pointer text-sm font-semibold uppercase tracking-wide text-slate-500">
+            Earlier next steps, checked against this paper
+            <span className="ml-2 text-xs font-normal normal-case tracking-normal text-slate-600">yours, not the student&rsquo;s</span>
+          </summary>
+          <ul className="mt-2 space-y-2">
+            {(sections.stepChecks ?? []).map((check, i) => (
+              <li key={check.key} className="flex flex-wrap items-start gap-2 text-sm">
+                <select
+                  value={check.status}
+                  onChange={(e) =>
+                    onChange({
+                      ...sections,
+                      stepChecks: (sections.stepChecks ?? []).map((c, k) =>
+                        k === i ? { ...c, status: e.target.value as (typeof STEP_STATUSES)[number] } : c
+                      ),
+                    })
+                  }
+                  className="rounded border border-slate-300 px-2 py-1 text-sm"
+                >
+                  {STEP_STATUSES.map((status) => (
+                    <option key={status} value={status}>
+                      {STEP_STATUS_LABEL[status]}
+                    </option>
+                  ))}
+                </select>
+                <span className="min-w-0 flex-1">
+                  <span className="text-slate-800">{check.text ?? "An earlier step"}</span>
+                  {check.note && <span className="block text-xs text-slate-600">{check.note}</span>}
+                </span>
+              </li>
+            ))}
+          </ul>
+          <p className="mt-2 text-xs text-slate-500">
+            &ldquo;Shown&rdquo; closes the step on the student&rsquo;s page once this report is approved; the others keep it open.
+          </p>
+        </details>
+      )}
+      {sections.actionableSteps.length > MAX_STEPS && (
+        <p className="text-xs text-amber-700">
+          More than {MAX_STEPS} next steps: only the first {MAX_STEPS} are carried onto the student&rsquo;s running list.
+        </p>
+      )}
+
       {/* The comment above carries one ATL skill in ordinary words. This says
           which, so it is reportable later — and it is never shown to the
           student, which is why the evidence line can be blunt. */}
@@ -310,6 +358,61 @@ export function ReportEditor({
           </div>
         )}
       </details>
+
+      {/* The through line: one Self-Management note per summative. An observation
+          for the teacher's best-fit judgement, never a grade and never shown to
+          the student. */}
+      {sections.atlFocus?.cluster !== "Self-Management" && (
+        <details className="rounded-md border border-slate-200 bg-slate-50 p-3">
+          <summary className="cursor-pointer text-sm font-semibold uppercase tracking-wide text-slate-500">
+            Self-Management note
+            <span className="ml-2 text-xs font-normal normal-case tracking-normal text-slate-600">
+              {sections.atlSelfManagement ? "recorded — yours, not the student’s" : "nothing recorded — yours, not the student’s"}
+            </span>
+          </summary>
+          {sections.atlSelfManagement ? (
+            <div className="mt-2 flex flex-wrap items-center gap-2 text-sm">
+              <span className="text-slate-600">This paper points to</span>
+              <select
+                value={sections.atlSelfManagement.level}
+                onChange={(e) => onChange({ ...sections, atlSelfManagement: { ...sections.atlSelfManagement!, level: e.target.value } })}
+                className="rounded border border-slate-300 px-2 py-1 text-sm"
+              >
+                {ATL_LEVELS.map((level) => (
+                  <option key={level} value={level}>
+                    {level}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                onClick={() => onChange({ ...sections, atlSelfManagement: null })}
+                className="rounded border border-slate-300 px-2 py-1 text-xs hover:bg-slate-100"
+              >
+                Clear
+              </button>
+              <AutoTextarea
+                value={sections.atlSelfManagement.evidence}
+                onChange={(value) => onChange({ ...sections, atlSelfManagement: { ...sections.atlSelfManagement!, evidence: value } })}
+                minRows={1}
+                className="w-full"
+                placeholder="What on this paper shows it (for you only)"
+              />
+            </div>
+          ) : (
+            <div className="mt-2 flex flex-wrap items-center gap-2">
+              <p className="text-sm text-slate-500">Nothing recorded for this paper.</p>
+              <button
+                type="button"
+                onClick={() => onChange({ ...sections, atlSelfManagement: { level: "Independent", evidence: "" } })}
+                className="rounded border border-slate-300 px-2 py-1 text-xs hover:bg-slate-100"
+              >
+                + Add a note
+              </button>
+            </div>
+          )}
+        </details>
+      )}
 
       <div className="rounded-md border border-indigo-200 bg-indigo-50/60 p-3">
         <h3 className="text-sm font-semibold uppercase tracking-wide text-slate-500">

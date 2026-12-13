@@ -25,7 +25,11 @@ export type Measure =
   | { kind: "level"; label: string; value: number; max: number }
   /** A signed number, drawn either side of a centre line. MAP strand scores. */
   | { kind: "delta"; label: string; value: number }
+  /** A CAT4 standard age score: read against the average band, with an earlier sitting when there is one. */
+  | { kind: "sas"; label: string; value: number; earlier?: { value: number; label: string } }
   | { kind: "text"; label: string; value: string };
+
+export { SAS_RANGE, SAS_AVERAGE, sasBand } from "@/lib/students/sas";
 
 export type PriorYear = {
   /** "2025-26 S1", or whatever the row called itself. */
@@ -149,10 +153,38 @@ function buildPriorYear(period: string | null, data: unknown): PriorYear {
   };
 }
 
+/**
+ * CAT4 as it is read: each battery's score, and beside it the same battery from an
+ * earlier sitting (Grade 6, say) when one was imported. Columns are matched by name.
+ */
+function cat4Measures(current: { data: unknown } | null, earlier: { data: unknown; period: string | null } | null): Measure[] {
+  const key = (label: string) => label.toLowerCase().replace(/[^a-z0-9]/g, "");
+  const before = new Map<string, number>();
+  if (earlier?.data && typeof earlier.data === "object") {
+    for (const [label, raw] of Object.entries(earlier.data as Record<string, unknown>)) {
+      const n = toNum(raw);
+      if (n != null) before.set(key(label), n);
+    }
+  }
+  return measuresFrom(current?.data)
+    .filter((m) => m.kind !== "text")
+    .map((m): Measure => {
+      if (m.kind !== "delta" || !/sas/i.test(m.label)) return m;
+      const was = before.get(key(m.label));
+      return {
+        kind: "sas",
+        label: m.label,
+        value: m.value,
+        ...(was != null ? { earlier: { value: was, label: earlier?.period ?? "earlier" } } : {}),
+      };
+    });
+}
+
 export function computeBackground(studentId: number): Background {
   const priorRows = listExternalDataBySource(studentId, "PRIOR_GRADES");
   const mapRow = listExternalDataBySource(studentId, "MAP")[0] ?? null;
-  const cat4Row = listExternalDataBySource(studentId, "CAT4")[0] ?? null;
+  // The current CAT4 leads; the next is the most recent earlier sitting.
+  const [cat4Row = null, cat4Earlier = null] = listExternalDataBySource(studentId, "CAT4");
 
   const priorYears = priorRows
     .map((row) => buildPriorYear(row.period, row.data))
@@ -163,7 +195,7 @@ export function computeBackground(studentId: number): Background {
   return {
     priorYears,
     map: mapMeasures.filter((m) => m.kind !== "text"),
-    cat4: measuresFrom(cat4Row?.data).filter((m) => m.kind !== "text"),
+    cat4: cat4Measures(cat4Row, cat4Earlier),
     mapNotes: mapMeasures.flatMap((m) => (m.kind === "text" ? [{ label: m.label, value: m.value }] : [])),
   };
 }

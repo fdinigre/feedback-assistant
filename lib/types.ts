@@ -100,6 +100,16 @@ export type ReportSections = {
     /** What in this paper shows it — the teacher's audit trail, not the student's. */
     evidence: string;
   } | null;
+  /**
+   * What this paper showed about Self-Management, the school's through line: one
+   * note per summative, for the teacher. Absent on older reports, and null when
+   * atlFocus is itself about Self-Management (one observation, not two).
+   */
+  atlSelfManagement?: { level: string; evidence: string } | null;
+  /** Each next step's kind, and the open step it repeats (lib/report/steps.ts). Absent on older reports. */
+  stepMeta?: { text: string; kind: "maths" | "habits" | "explaining"; repeats?: string }[];
+  /** The student's open next steps from earlier reports, checked against this paper. */
+  stepChecks?: { key: string; status: "done" | "partly" | "not_yet" | "no_evidence"; note: string; text?: string }[];
 };
 
 export type NameMask = { page: number; x: number; y: number; w: number; h: number };

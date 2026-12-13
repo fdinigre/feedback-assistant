@@ -17,6 +17,9 @@ const SCOPE_EXAMPLES: Record<"MYP" | "DP", string> = {
 /** The Actionable Steps rule, for the report prompt of an MYP or a DP assessment. */
 export function nextStepsRule(programme: "MYP" | "DP"): string {
   return `Actionable Steps — what the student should do for their NEXT assessments, not a review of this one:
+   - AT MOST THREE steps, the most important first. Three a student acts on beat eight nobody reads: choose the
+     ones that would move the most marks, and fold related points into one step rather than listing each.
+   - A step is something to DO. Never a learning target or an "I can …" statement.
    - Each step is a skill that carries over to any upcoming test or task. Use this paper's mistakes as the evidence
      for WHICH skill to work on, but write the step so it applies to any test, not to this task's questions.
      Choose from: algebra and number skills (rearranging an equation, expanding brackets, working with fractions,

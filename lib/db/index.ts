@@ -796,6 +796,38 @@ function migrateAssessmentsSolutionRole(instance: Database.Database): void {
 }
 
 /**
+ * The teacher's own ticks on a student's next steps, her own ATL observations
+ * (and a student's self-rating), and the one Self-Direction level she decides per
+ * student. CREATE IF NOT EXISTS only, so existing data is untouched. Idempotent.
+ */
+function migrateStepsAndAtl(instance: Database.Database): void {
+  instance.exec(`
+    CREATE TABLE IF NOT EXISTS student_step_ticks (
+      student_id INTEGER NOT NULL,
+      step_key TEXT NOT NULL,
+      done_at TEXT NOT NULL DEFAULT (date('now')),
+      PRIMARY KEY (student_id, step_key)
+    );
+    CREATE TABLE IF NOT EXISTS atl_observations (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      student_id INTEGER NOT NULL,
+      cluster TEXT NOT NULL,
+      level TEXT NOT NULL,
+      note TEXT NOT NULL DEFAULT '',
+      source TEXT NOT NULL DEFAULT 'teacher' CHECK (source IN ('teacher', 'student')),
+      observed_at TEXT NOT NULL DEFAULT (date('now')),
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE TABLE IF NOT EXISTS self_direction_decisions (
+      student_id INTEGER PRIMARY KEY,
+      level TEXT NOT NULL,
+      note TEXT NOT NULL DEFAULT '',
+      decided_at TEXT NOT NULL DEFAULT (date('now'))
+    );
+  `);
+}
+
+/**
  * assessments gained a_by_descriptors: Criterion A judged against descriptors
  * instead of points. Defaults to 0, so every existing assessment marks as before.
  */
@@ -855,6 +887,7 @@ function initDb(file: string): Database.Database {
   migrateClassesDpRules(instance);
   migrateAssessmentsAByDescriptors(instance);
   migrateAssessmentsSolutionRole(instance);
+  migrateStepsAndAtl(instance);
   instance.pragma("foreign_keys = ON");
 
   if (file === PREVIEW_DB) offsetIds(instance);

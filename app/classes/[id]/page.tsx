@@ -1,3 +1,4 @@
+import { ClassAtl } from "./components/ClassAtl";
 import { SubjectGuide } from "./components/SubjectGuide";
 import { PracticePromptSetting } from "./components/PracticePromptSetting";
 import { DpRulesEditor } from "./components/DpRulesEditor";
@@ -262,6 +263,14 @@ export default async function ClassRosterPage({
           percentage; MYP shows the criterion levels. Click a grade to open that submission.
         </p>
         <GradebookTable gradebook={gradebook} />
+      </section>
+
+      <section className="look-panel space-y-3">
+        <h2 className="text-lg font-medium">Approaches to learning</h2>
+        <p className="text-sm text-slate-600">
+          Evidence for the one Self-Direction level you report per student, across the five skills.
+        </p>
+        <ClassAtl classId={classId} students={students} />
       </section>
 
       <section className="look-panel space-y-3">

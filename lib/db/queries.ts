@@ -374,6 +374,9 @@ export function deleteClassCascade(id: number): void {
       }
       db.prepare("DELETE FROM submissions WHERE student_id = ?").run(sid);
       db.prepare("DELETE FROM external_data WHERE student_id = ?").run(sid);
+      db.prepare("DELETE FROM student_step_ticks WHERE student_id = ?").run(sid);
+      db.prepare("DELETE FROM atl_observations WHERE student_id = ?").run(sid);
+      db.prepare("DELETE FROM self_direction_decisions WHERE student_id = ?").run(sid);
 
       const exps = db
         .prepare("SELECT id FROM ia_explorations WHERE student_id = ?")
@@ -674,6 +677,9 @@ export function deleteStudent(id: number): void {
     }
     db.prepare("DELETE FROM submissions WHERE student_id = ?").run(studentId);
     db.prepare("DELETE FROM external_data WHERE student_id = ?").run(studentId);
+    db.prepare("DELETE FROM student_step_ticks WHERE student_id = ?").run(studentId);
+    db.prepare("DELETE FROM atl_observations WHERE student_id = ?").run(studentId);
+    db.prepare("DELETE FROM self_direction_decisions WHERE student_id = ?").run(studentId);
 
     const exps = db
       .prepare("SELECT id FROM ia_explorations WHERE student_id = ?")
@@ -718,7 +724,8 @@ export function deleteExternalData(
 export function listExternalData(studentId: number): ExternalDataRow[] {
   const rows = getDb()
     .prepare(
-      "SELECT * FROM external_data WHERE student_id = ? ORDER BY period DESC, imported_at DESC"
+      // CAT4: the record with no label is the current one, and leads; a labelled one is an earlier sitting.
+      "SELECT * FROM external_data WHERE student_id = ? ORDER BY (source = 'CAT4' AND period IS NULL) DESC, period DESC, imported_at DESC"
     )
     .all(studentId) as RawExternalDataRow[];
   return rows.map(mapExternalData);
@@ -728,6 +735,8 @@ export function listExternalData(studentId: number): ExternalDataRow[] {
  * The current record for a source: the latest period where a source keeps
  * several (prior grades by semester), else the most recently imported. SQLite
  * sorts NULLs last under DESC, so a dated record always wins over an undated one.
+ * CAT4 is the exception: its current results carry no label and an earlier sitting
+ * is labelled ("Grade 6"), so there the unlabelled record is the current one.
  */
 export function getExternalDataBySource(
   studentId: number,
@@ -736,7 +745,7 @@ export function getExternalDataBySource(
   const row = getDb()
     .prepare(
       `SELECT * FROM external_data WHERE student_id = ? AND source = ?
-        ORDER BY period DESC, imported_at DESC LIMIT 1`
+        ORDER BY (source = 'CAT4' AND period IS NULL) DESC, period DESC, imported_at DESC LIMIT 1`
     )
     .get(studentId, source) as RawExternalDataRow | undefined;
   return row ? mapExternalData(row) : undefined;
@@ -750,7 +759,7 @@ export function listExternalDataBySource(
   const rows = getDb()
     .prepare(
       `SELECT * FROM external_data WHERE student_id = ? AND source = ?
-        ORDER BY period DESC, imported_at DESC`
+        ORDER BY (source = 'CAT4' AND period IS NULL) DESC, period DESC, imported_at DESC`
     )
     .all(studentId, source) as RawExternalDataRow[];
   return rows.map(mapExternalData);
@@ -2576,6 +2585,81 @@ export function getApplicableMarkingInstructions(assessmentId: number): MarkingI
        ORDER BY scope DESC, created_at`
     )
     .all({ programme: assessment.programme, assessmentId }) as MarkingInstructionRow[];
+}
+
+// ---------------------------------------------------------------------------
+// Next-step ticks, ATL observations and the Self-Direction decision
+// ---------------------------------------------------------------------------
+
+/** The teacher's ticks on a student's next steps: step key -> the day it was ticked. */
+export function listStepTicks(studentId: number): Map<string, string> {
+  const rows = getDb()
+    .prepare("SELECT step_key, done_at FROM student_step_ticks WHERE student_id = ?")
+    .all(studentId) as { step_key: string; done_at: string }[];
+  return new Map(rows.map((r) => [r.step_key, r.done_at]));
+}
+
+export function setStepTick(studentId: number, stepKey: string, done: boolean): void {
+  const db = getDb();
+  if (done) {
+    db.prepare("INSERT OR IGNORE INTO student_step_ticks (student_id, step_key) VALUES (?, ?)").run(studentId, stepKey);
+  } else {
+    db.prepare("DELETE FROM student_step_ticks WHERE student_id = ? AND step_key = ?").run(studentId, stepKey);
+  }
+}
+
+export type AtlObservationRow = {
+  id: number;
+  student_id: number;
+  cluster: string;
+  level: string;
+  note: string;
+  /** 'teacher': something she saw herself. 'student': the student's own rating. */
+  source: "teacher" | "student";
+  observed_at: string;
+};
+
+export function listAtlObservations(studentId: number): AtlObservationRow[] {
+  return getDb()
+    .prepare("SELECT * FROM atl_observations WHERE student_id = ? ORDER BY observed_at, id")
+    .all(studentId) as AtlObservationRow[];
+}
+
+export function insertAtlObservation(input: {
+  student_id: number;
+  cluster: string;
+  level: string;
+  note: string;
+  source: "teacher" | "student";
+}): void {
+  getDb()
+    .prepare("INSERT INTO atl_observations (student_id, cluster, level, note, source) VALUES (@student_id, @cluster, @level, @note, @source)")
+    .run(input);
+}
+
+export function deleteAtlObservation(studentId: number, id: number): void {
+  getDb().prepare("DELETE FROM atl_observations WHERE id = ? AND student_id = ?").run(id, studentId);
+}
+
+export type SelfDirectionDecision = { level: string; note: string; decided_at: string };
+
+export function getSelfDirectionDecision(studentId: number): SelfDirectionDecision | undefined {
+  return getDb()
+    .prepare("SELECT level, note, decided_at FROM self_direction_decisions WHERE student_id = ?")
+    .get(studentId) as SelfDirectionDecision | undefined;
+}
+
+/** `level` null takes the decision off again. */
+export function setSelfDirectionDecision(studentId: number, level: string | null, note = ""): void {
+  const db = getDb();
+  if (!level) {
+    db.prepare("DELETE FROM self_direction_decisions WHERE student_id = ?").run(studentId);
+    return;
+  }
+  db.prepare(
+    `INSERT INTO self_direction_decisions (student_id, level, note, decided_at) VALUES (@id, @level, @note, date('now'))
+     ON CONFLICT(student_id) DO UPDATE SET level = @level, note = @note, decided_at = date('now')`
+  ).run({ id: studentId, level, note });
 }
 
 // ---------------------------------------------------------------------------

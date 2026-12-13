@@ -1367,3 +1367,26 @@ export async function convertToProjectAction(
     return { error: (err as Error).message };
   }
 }
+
+/** The ATL skill this task foregrounds, and where in the task it shows. "none" clears it. */
+export async function setAtlFocusAction(assessmentId: number, formData: FormData): Promise<void> {
+  if (!getAssessment(assessmentId)) return;
+  const { setAtlTaskFocus } = await import("@/lib/atl/task-focus");
+  const { isAtlCluster } = await import("@/lib/atl/rubric");
+  const cluster = formData.get("atl_cluster");
+  const where = String(formData.get("atl_where") ?? "").trim().slice(0, 300);
+  setAtlTaskFocus(assessmentId, isAtlCluster(cluster) ? { cluster, where } : null);
+  revalidatePath(`/assessments/${assessmentId}/setup`);
+}
+
+/** Asks the AI which ATL skill fits this task best. Nothing about any student is sent. */
+export async function suggestAtlFocusAction(
+  assessmentId: number
+): Promise<{ error: string | null; cluster?: string; where?: string; why?: string }> {
+  const { suggestAtlFocus } = await import("@/lib/atl/suggest-focus");
+  try {
+    return { error: null, ...(await suggestAtlFocus(assessmentId)) };
+  } catch (err) {
+    return { error: (err as Error).message };
+  }
+}

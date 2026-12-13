@@ -236,8 +236,13 @@ export async function confirmExternalImportAction(
   source: ExternalDataSource,
   nameColumn: string,
   rows: ExternalImportRow[],
-  assignments: Record<number, number | "skip">
+  assignments: Record<number, number | "skip">,
+  /** CAT4 only: the grade an EARLIER sitting was taken in ("6"). Left out, the rows are the current results. */
+  earlierGrade?: string
 ): Promise<ConfirmImportResult> {
+  const grade = source === "CAT4" ? (earlierGrade ?? "").replace(/[^0-9]/g, "").slice(0, 2) : "";
+  // Kept beside the current CAT4 instead of replacing it.
+  const earlierPeriod = grade && Number(grade) > 0 ? `Grade ${Number(grade)}` : null;
   let imported = 0;
   for (const row of rows) {
     const assignment = assignments[row.rowIndex];
@@ -247,7 +252,7 @@ export async function confirmExternalImportAction(
     // downstream AI prompt built from external_data (see lib/pipeline/report.ts).
     const data = { ...row.data };
     delete data[nameColumn];
-    upsertExternalData({ student_id: assignment, source, data, period: periodOf(source, data) });
+    upsertExternalData({ student_id: assignment, source, data, period: earlierPeriod ?? periodOf(source, data) });
     imported++;
   }
   revalidateRoster(classId);

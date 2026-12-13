@@ -2,14 +2,19 @@
 
 import { revalidatePath } from "next/cache";
 import {
+  deleteAtlObservation,
   deleteExternalData,
   getClass,
+  insertAtlObservation,
+  setSelfDirectionDecision,
+  setStepTick,
   getStudent,
   listStudents,
   updateStudent,
   upsertExternalData,
 } from "@/lib/db/queries";
 import type { ExternalDataSource } from "@/lib/types";
+import { isAtlCluster, isAtlLevel } from "@/lib/atl/rubric";
 
 const SOURCES: ExternalDataSource[] = ["MAP", "CAT4", "PRIOR_GRADES", "ATL"];
 
@@ -102,5 +107,51 @@ export async function deleteExternalDataAction(
   if (!SOURCES.includes(source)) return { error: "Unknown data source." };
   deleteExternalData(studentId, source, period);
   revalidateStudent(studentId, [student.class_id]);
+  return { error: null };
+}
+
+/** Ticks one of the student's next steps as done, or takes the tick off again. */
+export async function setStepTickAction(studentId: number, stepKey: string, done: boolean): Promise<ProfileActionResult> {
+  const student = getStudent(studentId);
+  if (!student) return { error: "Student not found." };
+  setStepTick(studentId, stepKey.slice(0, 80), done);
+  revalidateStudent(studentId, []);
+  return { error: null };
+}
+
+/** Something the teacher saw herself, or the student's own rating, on one ATL skill. */
+export async function addAtlObservationAction(
+  studentId: number,
+  input: { cluster: string; level: string; note: string; source: "teacher" | "student" }
+): Promise<ProfileActionResult> {
+  const student = getStudent(studentId);
+  if (!student) return { error: "Student not found." };
+  if (!isAtlCluster(input.cluster) || !isAtlLevel(input.level)) return { error: "Choose a skill and a level." };
+  insertAtlObservation({
+    student_id: studentId,
+    cluster: input.cluster,
+    level: input.level,
+    note: input.note.trim().slice(0, 600),
+    source: input.source === "student" ? "student" : "teacher",
+  });
+  revalidateStudent(studentId, student.class_id ? [student.class_id] : []);
+  return { error: null };
+}
+
+export async function deleteAtlObservationAction(studentId: number, id: number): Promise<ProfileActionResult> {
+  const student = getStudent(studentId);
+  if (!student) return { error: "Student not found." };
+  deleteAtlObservation(studentId, id);
+  revalidateStudent(studentId, student.class_id ? [student.class_id] : []);
+  return { error: null };
+}
+
+/** The one Self-Direction level the teacher decides for this student; null takes it off. */
+export async function decideSelfDirectionAction(studentId: number, level: string | null): Promise<ProfileActionResult> {
+  const student = getStudent(studentId);
+  if (!student) return { error: "Student not found." };
+  if (level !== null && !isAtlLevel(level)) return { error: "Choose a level." };
+  setSelfDirectionDecision(studentId, level);
+  revalidateStudent(studentId, student.class_id ? [student.class_id] : []);
   return { error: null };
 }

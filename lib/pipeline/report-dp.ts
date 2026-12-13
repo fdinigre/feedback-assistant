@@ -30,7 +30,11 @@ import type {
 import { renderResolvedTranscript } from "@/lib/pipeline/grade";
 import { getForbiddenNames, scrubOutput } from "@/lib/pipeline/guards";
 import { focusTargetsPromptBlock } from "@/lib/targets/prompt";
-import { atlCommentRule, atlFocusJsonShape, parseAtlFocus } from "@/lib/atl/report-focus";
+import { atlCommentRule, atlFocusJsonShape, parseAtlFocus, parseAtlSelfManagement } from "@/lib/atl/report-focus";
+import { getAtlTaskFocus } from "@/lib/atl/task-focus";
+import type { AtlTaskFocus } from "@/lib/atl/rubric";
+import { capSteps, openStepsPromptBlock, readStepAnswers, stepsJsonShape } from "@/lib/report/steps";
+import { openStepsBefore } from "@/lib/students/nextSteps";
 import { cleanGemPrompt, GEM_PROMPT_JSON_FIELD, practicePromptOn, practicePromptRule } from "@/lib/report/gem-prompt";
 import { wordingFor } from "@/lib/profiles/marking";
 import { nextStepsRule } from "@/lib/report/next-steps";
@@ -64,6 +68,9 @@ CAT4 (GL):
   <=88 below average.
 - Batteries: Verbal, Non-verbal, Quantitative, Spatial; Mean SAS = overall.
 - For mathematics, Quantitative and Spatial are the most predictive.
+- Where an EARLIER sitting is listed beside the current CAT4, the current one is the one to interpret. A change
+  between sittings of a few points is normal variation; mention the change only when it is clear and moves a
+  battery across a band.
 - A large gap between CAT4 (potential) and MAP/test performance (attainment) is exactly the kind of insight to
   surface (e.g. high SAS + low test score = underperformance vs potential, not lack of ability).
 
@@ -316,7 +323,9 @@ export async function generateDpReport(submissionId: number): Promise<DpReportRe
   const correlationRows = externalRows.filter((r) => r.source === "MAP" || r.source === "CAT4");
   const hasExternalData = correlationRows.length > 0;
   const externalBlock = hasExternalData
-    ? correlationRows.map((r) => `${r.source}: ${JSON.stringify(r.data)}`).join("\n")
+    ? correlationRows
+        .map((r) => `${r.source}${r.source === "CAT4" && r.period ? ` (EARLIER sitting, ${r.period})` : ""}: ${JSON.stringify(r.data)}`)
+        .join("\n")
     : "(none on file)";
 
   const priorGradesRows = externalRows.filter((r) => r.source === "PRIOR_GRADES");
@@ -336,6 +345,11 @@ export async function generateDpReport(submissionId: number): Promise<DpReportRe
   const structure = listStyleExamples("report")[0]?.content ?? "";
 
   const grade = dpResult.grade_final ?? dpResult.grade;
+
+  // The next steps still open from this student's earlier reports, to be checked against this paper,
+  // and the ATL skill the teacher chose for this task.
+  const openSteps = openStepsBefore(student.id, submission.id);
+  const atlTaskFocus = getAtlTaskFocus(assessment.id);
 
   const prompt = buildDpReportPrompt({
     pseudonym: student.pseudonym,
@@ -364,7 +378,9 @@ export async function generateDpReport(submissionId: number): Promise<DpReportRe
     structure,
     instructionsText: assessment.report_instructions,
     instructionsMode: assessment.report_instructions_mode,
-    focusBlock: focusTargetsPromptBlock(student.id, student.pseudonym),
+    focusBlock: focusTargetsPromptBlock(student.id, student.pseudonym) + openStepsPromptBlock(openSteps),
+    atlFocus: atlTaskFocus,
+    hasOpenSteps: openSteps.length > 0,
   });
 
   const parsed = await runClaudeJson<ReportSections>({
@@ -373,20 +389,27 @@ export async function generateDpReport(submissionId: number): Promise<DpReportRe
     forbiddenNames,
   });
 
+  const steps = capSteps(scrubArray(parsed.actionableSteps, forbiddenNames));
+  const stepAnswers = readStepAnswers(parsed as { stepMeta?: unknown; stepChecks?: unknown }, steps, openSteps, (t) => scrubOutput(t, forbiddenNames).text);
+  const atlFocus = parseAtlFocus(parsed.atlFocus, forbiddenNames);
+
   const sections: ReportSections = {
     dataCorrelation: hasAnyCorrelationData
       ? scrubText(parsed.dataCorrelation ?? null, forbiddenNames)
       : null, // omit if no Year 1 grades, no DP history and no MAP/CAT4 — never invented
     strengths: scrubArray(parsed.strengths, forbiddenNames),
     areasForImprovement: scrubArray(parsed.areasForImprovement, forbiddenNames),
-    actionableSteps: scrubArray(parsed.actionableSteps, forbiddenNames),
+    actionableSteps: steps,
+    stepMeta: stepAnswers.meta,
+    stepChecks: stepAnswers.checks,
     feedbackComment: scrubOutput(String(parsed.feedbackComment ?? ""), forbiddenNames).text,
     toddleReport: scrubOutput(String(parsed.toddleReport ?? ""), forbiddenNames).text,
     // Scrubbed first: a name the guard catches becomes {{NAME}}, which the clean then drops.
     gemPrompt: practicePromptOn(cls)
       ? cleanGemPrompt(scrubOutput(String(parsed.gemPrompt ?? ""), forbiddenNames).text)
       : undefined,
-    atlFocus: parseAtlFocus(parsed.atlFocus, forbiddenNames),
+    atlFocus,
+    atlSelfManagement: parseAtlSelfManagement(parsed.atlSelfManagement, atlFocus, forbiddenNames),
   };
 
   upsertReport({ submission_id: submission.id, sections, status: "draft" });
@@ -435,6 +458,10 @@ function buildDpReportPrompt(args: {
   instructionsMode: "add" | "replace";
   /** The student's prior-knowledge focus targets, or "" when there are none. */
   focusBlock: string;
+  /** The ATL skill this task foregrounds, when the teacher chose one. */
+  atlFocus?: AtlTaskFocus | null;
+  /** Whether earlier next steps are open and listed in focusBlock, to be checked. */
+  hasOpenSteps?: boolean;
 }): string {
   const {
     focusBlock,
@@ -511,7 +538,7 @@ and keep it DIGESTIBLE:
    (something concrete the student can do, not vague advice and never a made-up technique name). A comment that
    identifies problems without telling
    the student what to DO about them is unacceptable.
-${atlCommentRule()}
+${atlCommentRule(args.atlFocus)}
    Match the VOICE of these real teacher examples (do not copy their content, and use {{NAME}} instead of any name):
 ${styleComments}
 6. Toddle Report (longer student-facing comment): a friendly, plain-language version the student reads on
@@ -536,7 +563,7 @@ ${styleComments}
     instructions,
     fixed: {
       dataCorrelation: dataCorrelationRule,
-      atl: `${atlCommentRule()}\nVOICE EXAMPLES — match this voice unless the teacher's instructions say otherwise (use {{NAME}} instead of any name, do not copy their content):\n${styleComments}`,
+      atl: `${atlCommentRule(args.atlFocus)}\nVOICE EXAMPLES — match this voice unless the teacher's instructions say otherwise (use {{NAME}} instead of any name, do not copy their content):\n${styleComments}`,
     },
   });
   return `Write a full analytical report for DP student ${pseudonym} on the ${typeLabel} "${assessmentTitle}"${
@@ -581,6 +608,7 @@ Return ONLY strict JSON, exactly this shape:
   "strengths": [ "<string>" ],
   "areasForImprovement": [ "<string>" ],
   "actionableSteps": [ "<string>" ],
+  ${stepsJsonShape(!!args.hasOpenSteps)}
   "feedbackComment": "${fieldHints.feedbackComment}",
   "toddleReport": "${fieldHints.toddleReport}",
   ${args.practicePrompt === false ? "" : `${GEM_PROMPT_JSON_FIELD}\n  `}${atlFocusJsonShape()}

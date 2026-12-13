@@ -22,7 +22,7 @@ import { computeBackground } from "@/lib/students/background";
 import { computeCriterionHistory } from "@/lib/students/criterion-history";
 import { computeNextSteps } from "@/lib/students/nextSteps";
 import { computeStudentNav } from "@/lib/students/nav";
-import { computeAtlHistory } from "@/lib/atl/history";
+import { computeAtlHistory, computeSelfDirection } from "@/lib/atl/history";
 import { getCachedInsights } from "@/lib/students/insights";
 import { computeTargetTrends } from "@/lib/targets/trends";
 import { Breadcrumb } from "@/app/_components/Breadcrumb";
@@ -115,6 +115,7 @@ export default async function StudentProfilePage({
   const potential = computePotentialVsAttainment(studentId);
   const background = computeBackground(studentId);
   const atl = computeAtlHistory(studentId);
+  const selfDirection = computeSelfDirection(studentId);
   const nextSteps = computeNextSteps(studentId, student);
   const cachedInsights = getCachedInsights(studentId);
   const studentTargets = computeTargetTrends({ studentId, shown: true }).rows;
@@ -329,6 +330,26 @@ export default async function StudentProfilePage({
           unit to unit. Detail that belongs to one paper is folded away below. */}
       {/* Paired so the new look can set the two side by side; in the usual look
           the wrapper only keeps the page's spacing. */}
+      {/* Paired by length so neither column trails far below the other: the two
+          long lists together, then the two short panels. */}
+      <div className="look-pair space-y-10">
+      <Section
+        title="Approaches to learning"
+        lede="Evidence for the one Self-Direction level you report: what each approved report saw on a paper, what you saw yourself, and the student&rsquo;s own rating. One observation is never a verdict."
+      >
+        <AtlPanel studentId={studentId} standings={atl} selfDirection={selfDirection} />
+      </Section>
+
+      {commonMistakes.length > 0 && (
+        <Section
+          title="Most common mistakes"
+          lede="The kinds of mistake that come up most in the marking, each on at least two questions."
+        >
+          <CommonMistakesGrid mistakes={commonMistakes} showQuotes />
+        </Section>
+      )}
+      </div>
+
       <div className="look-pair space-y-10">
       <Section
         title="Prior knowledge to revisit"
@@ -343,33 +364,15 @@ export default async function StudentProfilePage({
         />
       </Section>
 
-      {commonMistakes.length > 0 && (
-        <Section
-          title="Most common mistakes"
-          lede="The kinds of mistake that come up most in the marking, each on at least two questions."
-        >
-          <CommonMistakesGrid mistakes={commonMistakes} showQuotes />
-        </Section>
-      )}
-      </div>
-
-      <div className="look-pair space-y-10">
-
-      <Section
-        title="Approaches to learning"
-        lede="One skill per approved report, against the school's Self-Direction scale. Research and Social are not on here because a marked paper cannot show them."
-      >
-        <AtlPanel standings={atl} />
-      </Section>
-
       <Section title="Next steps">
         <div className="rounded-lg border border-slate-200 bg-white p-5">
           {nextSteps ? (
             <>
-              <p className="mb-2 text-xs text-slate-500">
-                From the most recent approved report: {nextSteps.assessmentTitle}
+              <p className="mb-3 text-xs text-slate-500">
+                One list across the approved reports, up to {nextSteps.latestTitle}. A tick is saved; a step a later
+                paper shows moves to Done by itself.
               </p>
-              <NextStepsChecklist steps={nextSteps.steps} />
+              <NextStepsChecklist studentId={studentId} open={nextSteps.open} done={nextSteps.done} />
             </>
           ) : (
             <p className="text-sm text-slate-500">

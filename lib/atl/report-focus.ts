@@ -26,3 +26,16 @@ export function parseAtlFocus(value: unknown, forbidden: string[]): ReportSectio
     evidence: scrubOutput(String(raw.evidence ?? ""), forbidden).text,
   };
 }
+
+/** The Self-Management note: a level that is on the rubric, or nothing. */
+export function parseAtlSelfManagement(
+  value: unknown,
+  focus: ReportSections["atlFocus"],
+  forbidden: string[]
+): ReportSections["atlSelfManagement"] {
+  if (focus?.cluster === "Self-Management") return null; // one observation, not two
+  if (!value || typeof value !== "object") return null;
+  const raw = value as Record<string, unknown>;
+  if (!isAtlLevel(raw.level)) return null;
+  return { level: raw.level, evidence: scrubOutput(String(raw.evidence ?? ""), forbidden).text };
+}

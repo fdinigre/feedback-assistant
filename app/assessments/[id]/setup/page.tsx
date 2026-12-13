@@ -43,6 +43,8 @@ import { NoNameMaskToggle } from "./_components/NoNameMaskToggle";
 import { CriterionASource } from "./_components/CriterionASource";
 import { criteriaJudgedOnRubric, criteriaWithRubric } from "@/lib/profiles/marking";
 import { ReportInstructions } from "./_components/ReportInstructions";
+import { AtlFocus } from "./_components/AtlFocus";
+import { getAtlTaskFocus } from "@/lib/atl/task-focus";
 import { LearningTargetCombobox } from "./_components/LearningTargetCombobox";
 import { NewTargetsReview } from "./_components/NewTargetsReview";
 import { PaperAutofill } from "./_components/PaperAutofill";
@@ -429,6 +431,19 @@ export default async function AssessmentSetupPage({
           text={assessment.report_instructions}
           mode={assessment.report_instructions_mode}
         />
+      </section>
+
+      {/* The ATL skill this task foregrounds */}
+      <section className="look-panel mt-10">
+        <h2 className="text-lg font-semibold text-slate-900">
+          ATL focus skill <span className="text-sm font-normal text-slate-500">(optional)</span>
+        </h2>
+        <p className="mt-1 text-sm text-slate-600">
+          The approach-to-learning skill this task shows best. Each report then records what the paper showed for it,
+          beside the Self-Management note every report carries. It is evidence for the Self-Direction level you report,
+          not part of the grade.
+        </p>
+        <AtlFocus assessmentId={assessmentId} cluster={getAtlTaskFocus(assessmentId)?.cluster ?? null} where={getAtlTaskFocus(assessmentId)?.where ?? ""} />
       </section>
 
       {/* Questions, thresholds and the worked solution: a test's. A project has

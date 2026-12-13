@@ -8,6 +8,8 @@ import type { AssessmentRow } from "@/lib/types";
 import { NameMaskEditor } from "./NameMaskEditor";
 import { NoNameMaskToggle } from "./NoNameMaskToggle";
 import { ReportInstructions } from "./ReportInstructions";
+import { AtlFocus } from "./AtlFocus";
+import { getAtlTaskFocus } from "@/lib/atl/task-focus";
 import { DpFileUpload } from "./DpFileUpload";
 import { DpParseSection } from "./DpParseSection";
 import { DpCoverTargets } from "./DpCoverTargets";
@@ -161,6 +163,19 @@ export function DpSetup({ assessment }: { assessment: AssessmentRow }) {
           text={assessment.report_instructions}
           mode={assessment.report_instructions_mode}
         />
+      </section>
+
+      {/* The ATL skill this task foregrounds */}
+      <section className="look-panel mt-10">
+        <h2 className="text-lg font-semibold text-slate-900">
+          ATL focus skill <span className="text-sm font-normal text-slate-500">(optional)</span>
+        </h2>
+        <p className="mt-1 text-sm text-slate-600">
+          The approach-to-learning skill this task shows best. Each report then records what the paper showed for it,
+          beside the Self-Management note every report carries. It is evidence for the Self-Direction level you report,
+          not part of the grade.
+        </p>
+        <AtlFocus assessmentId={assessment.id} cluster={getAtlTaskFocus(assessment.id)?.cluster ?? null} where={getAtlTaskFocus(assessment.id)?.where ?? ""} />
       </section>
     </div>
   );

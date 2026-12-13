@@ -422,7 +422,8 @@ html:not([data-look="new"]) .look-only {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(24rem, 1fr));
     gap: 1.5rem;
-    align-items: start;
+    /* Both panels end on the same line, whichever holds more. */
+    align-items: stretch;
   }
   html[data-look="new"] main .look-pair > * {
     margin: 0;

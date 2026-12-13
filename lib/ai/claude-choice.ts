@@ -42,6 +42,7 @@ export const CLAUDE_EFFORT_KEY = (kind: ClaudeKind) => `claude_effort_${kind}`;
 
 /** Requests made while setting an assessment up — the same list Gemini's effort uses. */
 const SETUP = new Set([
+  "atl-suggest",
   "guide-read",
   "myp-paper-vision",
   "myp-paper-extract",

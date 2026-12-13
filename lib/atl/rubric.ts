@@ -271,25 +271,85 @@ export function atlRubricPromptBlock(): string {
  * Shared by the MYP and DP pipelines so the two cannot drift apart on what the
  * school's rubric says.
  */
-export function atlCommentRule(): string {
+/** The skill a task foregrounds, chosen by the teacher at setup, and where in the task it shows. */
+export type AtlTaskFocus = { cluster: AtlCluster; where: string };
+
+export function atlCommentRule(focus?: AtlTaskFocus | null): string {
+  const onPaper = focus && EVIDENCEABLE_CLUSTERS.includes(focus.cluster) ? focus : null;
+  const choose = onPaper
+    ? `The teacher chose ${onPaper.cluster} as the skill this task foregrounds${
+        onPaper.where.trim() ? ` (it shows in: ${onPaper.where.trim()})` : ""
+      }. Speak to THAT skill, and report it in "atlFocus". Its scale, with the others for reference:`
+    : `Pick it from the evidence in front of you, choosing only from these, which are the ones a marked paper can
+   actually show:`;
   return `   ATL — the comment must also speak to ONE approach-to-learning skill, IMPLICITLY. Weave it into a sentence
    you are already writing, in ordinary words about what this student did on this paper. Do NOT name the skill,
    do not use the words "ATL", "Self-Direction", "Dependent", "Developing", "Independent" or "Self-Directed",
    and do not add a sentence whose only job is the ATL — if it does not fit the feedback, it is the wrong skill.
-   Pick it from the evidence in front of you, choosing only from these, which are the ones a marked paper can
-   actually show:
+   ${choose}
 ${atlRubricPromptBlock()}
    Typical evidence in a maths paper: Thinking is reasoning shown, connections made, a method chosen and
    justified. Communication is working set out so a reader can follow it, notation, labelling, structure.
    Self-Management is pacing, finishing, persistence on the harder items, blanks, abandoned attempts.
-   Then report which one you chose in "atlFocus", with the level from the rubric above and one sentence of
+   Then report it in "atlFocus", with the level from the rubric above THIS PAPER POINTS TO and one sentence of
    evidence FOR THE TEACHER (this one may be blunt and may cite what you saw; it is never shown to the student).
+   One paper is one observation, not a verdict on the student: the teacher weighs it with the others.
    In that evidence sentence refer to the student as "they", never "he" or "she" — you do not know, and a report
    card is the wrong place to find out you guessed wrong.
-   If this paper genuinely evidences none of them, return null for atlFocus rather than guessing.`;
+   If this paper genuinely evidences none of them, return null for atlFocus rather than guessing.
+   SELF-MANAGEMENT NOTE — separately, and whatever atlFocus is about, report in "atlSelfManagement" what this
+   paper shows about Self-Management: the level it points to and one sentence of evidence for the teacher, from
+   what is on the paper only (how far they got, what was left blank or abandoned, whether the harder parts were
+   attempted, whether the work is kept in order). Same rules: "they", blunt is fine, never shown to the student.
+   Return null for it when atlFocus is already Self-Management, or when the paper shows nothing either way.`;
 }
 
 /** The atlFocus field as it appears in the JSON shape both prompts ask for. */
 export function atlFocusJsonShape(): string {
-  return `"atlFocus": { "cluster": "<${EVIDENCEABLE_CLUSTERS.join(" | ")}>", "level": "<${ATL_LEVELS.join(" | ")}>", "evidence": "<one sentence, for the teacher>" } or null`;
+  return `"atlFocus": { "cluster": "<${EVIDENCEABLE_CLUSTERS.join(" | ")}>", "level": "<${ATL_LEVELS.join(" | ")}>", "evidence": "<one sentence, for the teacher>" } or null,
+  "atlSelfManagement": { "level": "<${ATL_LEVELS.join(" | ")}>", "evidence": "<one sentence, for the teacher>" } or null`;
+}
+
+// --- the one Self-Direction indicator ------------------------------------------
+//
+// The school reports a single Self-Direction level per class, as a best fit: never
+// an average, and never from one task. This is the fixed, explainable rule behind
+// the app's suggestion. The teacher decides.
+
+/** One piece of evidence, whoever it came from. Oldest first in any list. */
+export type AtlEvidence = { cluster: AtlCluster; level: AtlLevel };
+
+export const BEST_FIT_MIN = 3; // fewer observations than this is not a pattern
+const BEST_FIT_WINDOW = 8; // the most recent ones are what count
+
+export type BestFit = {
+  /** Null until there is enough to go on. */
+  level: AtlLevel | null;
+  /** How many of the observations it looked at point to each level. */
+  counts: Record<AtlLevel, number>;
+  used: number;
+  /** The recent observations keep landing on Dependent: the pattern the school asks to flag. */
+  risk: boolean;
+};
+
+/**
+ * The level most of the recent observations point to. Self-Management is the through
+ * line, so its observations count twice; a tie goes to the level seen most recently.
+ * Not an average: three "Developing" and one "Self-Directed" is Developing.
+ */
+export function bestFitLevel(evidence: AtlEvidence[]): BestFit {
+  const recent = evidence.slice(-BEST_FIT_WINDOW);
+  const counts = Object.fromEntries(ATL_LEVELS.map((l) => [l, 0])) as Record<AtlLevel, number>;
+  const weight = Object.fromEntries(ATL_LEVELS.map((l) => [l, 0])) as Record<AtlLevel, number>;
+  const lastSeen = Object.fromEntries(ATL_LEVELS.map((l) => [l, -1])) as Record<AtlLevel, number>;
+  recent.forEach((e, i) => {
+    counts[e.level]++;
+    weight[e.level] += e.cluster === "Self-Management" ? 2 : 1;
+    lastSeen[e.level] = i;
+  });
+  const lastThree = recent.slice(-3);
+  const risk = lastThree.filter((e) => e.level === "Dependent").length >= 2;
+  if (recent.length < BEST_FIT_MIN) return { level: null, counts, used: recent.length, risk };
+  const level = [...ATL_LEVELS].sort((a, b) => weight[b] - weight[a] || lastSeen[b] - lastSeen[a])[0];
+  return { level, counts, used: recent.length, risk: risk || level === "Dependent" };
 }

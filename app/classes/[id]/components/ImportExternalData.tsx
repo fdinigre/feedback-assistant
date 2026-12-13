@@ -36,6 +36,9 @@ export function ImportExternalData({
 }) {
   const router = useRouter();
   const [source, setSource] = useState<ExternalDataSource>("MAP");
+  // CAT4 only: whether the file is the current results or an earlier sitting, and its grade.
+  const [cat4When, setCat4When] = useState<"current" | "earlier">("current");
+  const [cat4Grade, setCat4Grade] = useState("6");
   const [raw, setRaw] = useState("");
   const [fileLabel, setFileLabel] = useState<string | null>(null);
   const [filePayload, setFilePayload] = useState<ImportFilePayload | null>(null);
@@ -103,7 +106,8 @@ export function ImportExternalData({
         preview.source,
         preview.nameColumn,
         preview.rows,
-        assignments
+        assignments,
+        preview.source === "CAT4" && cat4When === "earlier" ? cat4Grade : undefined
       );
       if (res.error) {
         setError(res.error);
@@ -146,6 +150,31 @@ export function ImportExternalData({
           Download template
         </a>
       </div>
+
+      {source === "CAT4" && (
+        <div className="flex flex-wrap items-center gap-3 rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-700">
+          <span className="font-medium">These results are</span>
+          <label className="flex items-center gap-1">
+            <input type="radio" checked={cat4When === "current"} onChange={() => setCat4When("current")} /> the current ones
+          </label>
+          <label className="flex items-center gap-1">
+            <input type="radio" checked={cat4When === "earlier"} onChange={() => setCat4When("earlier")} /> an earlier sitting, from Grade
+          </label>
+          <input
+            type="number"
+            min={1}
+            max={12}
+            value={cat4Grade}
+            onChange={(e) => setCat4Grade(e.target.value)}
+            disabled={cat4When !== "earlier"}
+            className="w-16 rounded-md border border-slate-300 px-2 py-1 text-sm disabled:opacity-50"
+            aria-label="Grade of the earlier sitting"
+          />
+          <span className="text-xs text-slate-500">
+            An earlier sitting is kept beside the current results, and the student page shows the change.
+          </span>
+        </div>
+      )}
 
       <textarea
         value={raw}

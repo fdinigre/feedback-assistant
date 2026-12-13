@@ -2,6 +2,7 @@ import Link from "next/link";
 
 import { BandTrack } from "@/app/students/_components/LevelChart";
 import type { Background, Measure } from "@/lib/students/background";
+import { SAS_AVERAGE, SAS_RANGE, sasBand } from "@/lib/students/sas";
 
 /** The widest strand score on this roster is ±37, so ±40 holds every real value. */
 const DELTA_SCALE = 40;
@@ -61,8 +62,74 @@ function Diverging({ label, value }: { label: string; value: number }) {
   );
 }
 
+/**
+ * A CAT4 score on its scale: the average band shaded, a mark where the student is,
+ * and a hollow mark where they were at an earlier sitting. The words say the band
+ * and the change, so the picture never has to be decoded.
+ */
+function SasRow({ measure }: { measure: Extract<Measure, { kind: "sas" }> }) {
+  const [lo, hi] = SAS_RANGE;
+  const at = (v: number) => ((Math.min(hi, Math.max(lo, v)) - lo) / (hi - lo)) * 100;
+  const band = sasBand(measure.value);
+  const tone =
+    band === "Average" ? "text-slate-600" : band === "Above average" || band === "Very high" ? "text-emerald-700" : "text-amber-700";
+  const change = measure.earlier ? measure.value - measure.earlier.value : null;
+  return (
+    <div>
+      <div className="flex items-baseline justify-between gap-3 text-sm">
+        <span className="text-slate-700">{measure.label}</span>
+        <span className="whitespace-nowrap">
+          <span className={`mr-2 text-xs font-medium ${tone}`}>{band}</span>
+          <span className="font-semibold tabular-nums">{measure.value}</span>
+        </span>
+      </div>
+      <div className="relative mt-1.5 h-2 rounded-full bg-slate-100">
+        <div
+          className="absolute inset-y-0 bg-slate-300"
+          style={{ left: `${at(SAS_AVERAGE[0])}%`, width: `${at(SAS_AVERAGE[1]) - at(SAS_AVERAGE[0])}%` }}
+          title="Average band, 89 to 111"
+        />
+        {measure.earlier && (
+          <div
+            className="absolute top-1/2 h-3 w-3 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-slate-500 bg-white"
+            style={{ left: `${at(measure.earlier.value)}%` }}
+            title={`${measure.earlier.label}: ${measure.earlier.value}`}
+          />
+        )}
+        <div
+          className="absolute top-1/2 h-3.5 w-3.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-blue-700 ring-2 ring-white"
+          style={{ left: `${at(measure.value)}%` }}
+        />
+      </div>
+      {measure.earlier && change != null && (
+        <p className="mt-1 text-xs text-slate-600">
+          <span className={`font-semibold tabular-nums ${change > 0 ? "text-emerald-700" : change < 0 ? "text-amber-700" : "text-slate-600"}`}>
+            {change > 0 ? `▲ +${change}` : change < 0 ? `▼ ${change}` : "No change"}
+          </span>{" "}
+          since {measure.earlier.label} ({measure.earlier.value})
+        </p>
+      )}
+    </div>
+  );
+}
+
+/** What the CAT4 track shows, once under the card's rows. */
+function SasKey({ measures }: { measures: Measure[] }) {
+  const sas = measures.filter((m): m is Extract<Measure, { kind: "sas" }> => m.kind === "sas");
+  if (sas.length === 0) return null;
+  const earlier = sas.find((m) => m.earlier)?.earlier?.label;
+  return (
+    <p className="mt-4 border-t border-slate-100 pt-3 text-xs text-slate-500">
+      The darker stretch is the average band (89 to 111; 100 is the average for the age).
+      {earlier ? ` The hollow mark is ${earlier}.` : " No earlier CAT4 on file to compare with."}
+    </p>
+  );
+}
+
 function MeasureRow({ measure }: { measure: Measure }) {
   switch (measure.kind) {
+    case "sas":
+      return <SasRow measure={measure} />;
     case "percentile":
       return <Bar label={measure.label} value={`${measure.value}th`} pct={measure.value} />;
     case "score": {
@@ -151,6 +218,7 @@ export function BackgroundSection({
                 <MeasureRow key={m.label} measure={m} />
               ))}
             </div>
+            <SasKey measures={cat4} />
           </Card>
         )}
 
@@ -205,6 +273,7 @@ export function Cat4Card({ measures }: { measures: Measure[] }) {
           <MeasureRow key={m.label} measure={m} />
         ))}
       </div>
+      <SasKey measures={measures} />
     </Card>
   );
 }
