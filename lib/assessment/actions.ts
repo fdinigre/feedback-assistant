@@ -14,6 +14,7 @@ import {
   createDpAssessment,
   deleteLevelThreshold,
   deleteQuestionCascade,
+  getQuestion,
   findOrCreateLearningTarget,
   getAssessment,
   getClass,
@@ -63,7 +64,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { applyNameMask } from "@/lib/pdf";
 import { pagesDir } from "@/lib/intake/paths";
-import { clearMissingNameMaskWarnings } from "@/lib/intake/batch";
+import { clearMissingNameMaskWarnings, dropQuestionWarnings } from "@/lib/intake/batch";
 import { resolveStoredPath } from "./file-paths";
 import {
   extractMypPaper,
@@ -1083,6 +1084,7 @@ export async function updateQuestionAction(
  * the resulting exception surfaced as a blank "server error" page.
  */
 export async function deleteQuestionAction(assessmentId: number, questionId: number): Promise<void> {
+  const removed = getQuestion(questionId);
   try {
     deleteQuestionCascade(questionId);
   } catch (err) {
@@ -1094,6 +1096,8 @@ export async function deleteQuestionAction(assessmentId: number, questionId: num
       "That question could not be removed. Nothing was changed."
     )}`);
   }
+  // Its "not found in scan" warnings were about a question that is no longer there.
+  if (removed) dropQuestionWarnings(assessmentId, removed.number.trim());
 
   syncAssessmentStatus(assessmentId);
   revalidatePath(`/assessments/${assessmentId}/setup`);

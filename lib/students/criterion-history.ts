@@ -3,7 +3,7 @@ import "server-only";
 import { listExternalDataBySource } from "@/lib/db/queries";
 import { computeSubmissionGrade, type SubmissionGrade } from "@/lib/students/grade-cell";
 import { listGradedSubmissions } from "@/lib/students/shared";
-import { semesterOf } from "@/lib/students/semester";
+import { isBeforeSemester, semesterOf } from "@/lib/students/semester";
 import type { Criterion } from "@/lib/types";
 
 /**
@@ -170,7 +170,11 @@ export function computeCriterionHistory(studentId: number): CriterionHistoryResu
         prior.push({ period, schoolYear: schoolYearOf(period), level });
       }
 
-      const priorLevel = prior[prior.length - 1]?.level ?? null;
+      // Against the record before the semester of the latest work: once a semester's
+      // own grades are added to the profile (lib/report-comments/to-profile.ts), the
+      // arrow must not compare that semester with itself.
+      const before = prior.filter((p) => isBeforeSemester(p.period, latest.semester));
+      const priorLevel = before[before.length - 1]?.level ?? null;
       const trend: TrendArrow | null =
         priorLevel == null
           ? null

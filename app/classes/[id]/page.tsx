@@ -142,6 +142,14 @@ export default async function ClassRosterPage({
         <p className="text-slate-600">
           {getSubject(cls.subject)?.label ?? "Mathematics"} · {courseLabel(cls)}
         </p>
+        <p className="pt-1">
+          <Link
+            href={`/classes/${classId}/report-comments`}
+            className="inline-block rounded-md border border-slate-300 px-3 py-1.5 text-sm font-semibold text-slate-800 hover:bg-slate-50"
+          >
+            Write report comments
+          </Link>
+        </p>
       </div>
 
       {/* Part of the class's setup: nothing is marked until its criteria are read and checked. */}

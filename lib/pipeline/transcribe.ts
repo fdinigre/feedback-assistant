@@ -20,6 +20,7 @@ import { runClaudeJson } from "@/lib/pipeline/run";
 import { rereadUnreadable, type RereadResult } from "@/lib/pipeline/reread";
 import { pageIsBlank } from "@/lib/pdf";
 import { reconcileSubParts } from "@/lib/pipeline/subparts";
+import { questionLabelKey } from "@/lib/pipeline/question-labels";
 import { omitCrossedOut } from "@/lib/submissions/transcript-edits";
 import { subjectKeyOf } from "@/lib/profiles/assessment-subject";
 import { dpSubjectTitle } from "@/lib/profiles/dp-rules";
@@ -203,6 +204,8 @@ RULES — read carefully:
 4. If a question has no written work at all, set blank:true and use an empty steps array.
 5. Only include questions you actually find in the scan. If a listed question does not appear anywhere,
    simply omit it (do not invent work for it).
+   Give each question's "questionNumber" exactly as it is written in the list above, even where the
+   paper or the student writes it another way (the list says "One (a)": answer "One (a)", not "1a").
 6. Do NOT include the student's name or any identifying text — refer to nothing by name.
 7. SCRATCH PAGES: ${scratchPages.length > 0 ? `page(s) ${scratchPages.join(", ")} are rough/scratch work.` : "none are marked."}
    Transcribe legible work found ONLY on a scratch page under the question it belongs to, but prefix each
@@ -419,6 +422,23 @@ export async function transcribeSubmission(submissionId: number): Promise<Transc
     if (q && typeof q.questionNumber === "string") byNumber.set(q.questionNumber.trim(), q);
   }
 
+  // The paper may label its questions in words ("One (a)") while the reading comes
+  // back with figures ("1a"). Those are the same question: without this, every
+  // answer was read and then thrown away as "not found in scan". A spelling shared
+  // by two questions, on either side, is left out so nothing lands on the wrong one.
+  const keyCount = (labels: string[]) => {
+    const counts = new Map<string, number>();
+    for (const l of labels) counts.set(questionLabelKey(l), (counts.get(questionLabelKey(l)) ?? 0) + 1);
+    return counts;
+  };
+  const definedKeys = keyCount(questions.map((q) => q.number));
+  const readKeys = keyCount([...byNumber.keys()]);
+  const byKey = new Map<string, TranscriptQuestion>();
+  for (const [label, q] of byNumber) {
+    const key = questionLabelKey(label);
+    if (key !== "" && readKeys.get(key) === 1 && definedKeys.get(key) === 1) byKey.set(key, q);
+  }
+
   const definedNumbers = new Set(questions.map((q) => q.number.trim()));
   // This run re-derives every warning transcription owns, so the previous run's
   // copies are dropped first. Carrying them over meant a second pass that finally
@@ -430,9 +450,34 @@ export async function transcribeSubmission(submissionId: number): Promise<Transc
   );
   let saved = 0;
 
+  // Work was read, and none of it belongs to any question on the list: the labels
+  // do not line up. Saving nineteen blank answers here sent a whole class on to be
+  // graded as if nobody had written anything, so this stops instead.
+  const someWorkRead = parsed.some((q) => q && Array.isArray(q.steps) && q.steps.length > 0);
+  const someQuestionMatched = questions.some((q) => {
+    const n = q.number.trim();
+    return (
+      byNumber.has(n) ||
+      byKey.has(questionLabelKey(n)) ||
+      reconcileSubParts(n, byNumber, definedNumbers).kind !== "none"
+    );
+  });
+  if (someWorkRead && !someQuestionMatched) {
+    throw new Error(
+      `transcribe: the answers were read, but under question labels (${[...byNumber.keys()].slice(0, 6).join(", ")}) ` +
+        `that match none of this assessment's questions (${questions.slice(0, 6).map((q) => q.number).join(", ")}). ` +
+        "Nothing was saved. Check the question labels in Setup."
+    );
+  }
+
   for (const qRow of questions) {
     const number = qRow.number.trim();
     let found = byNumber.get(number);
+    if (!found) {
+      // Same question, written another way: kept under the label on the list.
+      const sameQuestion = byKey.get(questionLabelKey(number));
+      if (sameQuestion) found = { ...sameQuestion, questionNumber: qRow.number };
+    }
     if (!found) {
       // The model may have split the question into sub-parts the definition
       // doesn't have ("4a" + "4b" for a defined "4") — merge instead of

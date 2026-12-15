@@ -19,7 +19,7 @@ import {
   updateSubmission,
 } from "@/lib/db/queries";
 import { pagesDir } from "@/lib/intake/paths";
-import { acceptPageCount } from "@/lib/intake/batch";
+import { acceptPageCount, dismissWarning } from "@/lib/intake/batch";
 import type { SubmissionStatus } from "@/lib/types";
 
 function refresh(assessmentId: number) {
@@ -128,6 +128,15 @@ export async function acceptPageCountAction(submissionId: number, _formData: For
   const submission = getSubmission(submissionId);
   if (!submission) return;
   acceptPageCount(submissionId);
+  refresh(submission.assessment_id);
+  revalidatePath(`/submissions/${submissionId}`);
+}
+
+/** "Dismiss" on a paper's warning: the teacher has seen it and it can go. */
+export async function dismissWarningAction(submissionId: number, warning: string, _formData: FormData): Promise<void> {
+  const submission = getSubmission(submissionId);
+  if (!submission) return;
+  dismissWarning(submissionId, warning);
   refresh(submission.assessment_id);
   revalidatePath(`/submissions/${submissionId}`);
 }

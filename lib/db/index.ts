@@ -786,6 +786,19 @@ function migrateClassesDpRules(instance: Database.Database): void {
 }
 
 /**
+ * Versions of one points test (lib/assessment/versions.ts): the assessment's list
+ * of versions, the version each paper is, and a key entry kept for one version.
+ * Plain ADD COLUMNs; NULL everywhere means no versions, so nothing else changes.
+ */
+function migrateTestVersions(instance: Database.Database): void {
+  const has = (table: string, column: string) =>
+    (instance.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).some((c) => c.name === column);
+  if (!has("assessments", "versions")) instance.exec("ALTER TABLE assessments ADD COLUMN versions TEXT");
+  if (!has("submissions", "version")) instance.exec("ALTER TABLE submissions ADD COLUMN version TEXT");
+  if (!has("worked_solutions", "version")) instance.exec("ALTER TABLE worked_solutions ADD COLUMN version TEXT");
+}
+
+/**
  * What the teacher's solution is to the grader: 'key' (the answer key, as always;
  * NULL means the same) or 'exemplar' (one good answer, not the only one).
  */
@@ -887,6 +900,7 @@ function initDb(file: string): Database.Database {
   migrateClassesDpRules(instance);
   migrateAssessmentsAByDescriptors(instance);
   migrateAssessmentsSolutionRole(instance);
+  migrateTestVersions(instance);
   migrateStepsAndAtl(instance);
   instance.pragma("foreign_keys = ON");
 

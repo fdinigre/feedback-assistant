@@ -44,10 +44,7 @@ export function ReadFromPage({
   onTarget: (target: ReadTarget | null) => void;
   /** The question's lines as they now stand (already saved). */
   onContent: (content: TranscriptQuestion) => void;
-  /**
-   * Marks the paper again, as "Run grading" does. Left out on a Diploma paper,
-   * where that would redo every question and replace marks ticked by hand.
-   */
+  /** Marks this question again, alone: every other question keeps its mark. */
   onMarkAgain?: () => void;
   /** A marking run is under way. */
   marking: boolean;
@@ -121,8 +118,8 @@ export function ReadFromPage({
           ? thenMark
             ? null
             : onMarkAgain
-              ? "Kept. The mark has not changed: use Run grading when you want the paper marked again."
-              : "Kept. The marks have not changed. Tick this question's marks yourself; Run grading would mark the whole paper again and replace marks you changed by hand."
+              ? "Kept. The mark has not changed: use Mark this question again when you want it marked."
+              : "Kept. The marks have not changed."
           : "Removed."
       );
       if (keep && thenMark) onMarkAgain?.();
@@ -154,7 +151,7 @@ export function ReadFromPage({
                 onClick={() => settle(true, true)}
                 className="rounded-md bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-700 disabled:opacity-50"
               >
-                {marking ? "Marking…" : "Keep and mark the paper again"}
+                {marking ? "Marking…" : "Keep and mark this question again"}
               </button>
             )}
             <button type="button" disabled={busy !== null} onClick={() => settle(true, false)} className={button}>

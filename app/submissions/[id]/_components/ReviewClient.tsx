@@ -244,6 +244,54 @@ export function ReviewClient({
 
   // Transcript edits save themselves a moment after the last change.
   const autosave = useTranscriptAutosave(submission.id, transcriptMap);
+
+  // Marking one question again, after its reading was corrected.
+  const [markingQuestionId, setMarkingQuestionId] = useState<number | null>(null);
+  const [markQuestionNotes, setMarkQuestionNotes] = useState<
+    Record<number, { kind: "success" | "error"; message: string } | undefined>
+  >({});
+  async function markQuestionAgain(questionId: number) {
+    setMarkingQuestionId(questionId);
+    setMarkQuestionNotes((n) => ({ ...n, [questionId]: undefined }));
+    const fail = (message: string) =>
+      setMarkQuestionNotes((n) => ({ ...n, [questionId]: { kind: "error", message } }));
+    try {
+      // Mark what is on screen: any edit still waiting is saved first.
+      if (!(await autosave.flush(questionId))) {
+        fail("The lines could not be saved, so the question was not marked. Try again.");
+        return;
+      }
+      const res = await fetch("/api/pipeline/grade-question", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ submissionId: submission.id, questionId }),
+      });
+      const json = await res.json().catch(() => null);
+      if (!res.ok) {
+        fail((json && (json.error as string)) ?? `Could not mark the question (${res.status}).`);
+        return;
+      }
+      const before = json?.before as number | null | undefined;
+      const after = json?.after as number;
+      setMarkQuestionNotes((n) => ({
+        ...n,
+        [questionId]: {
+          kind: "success",
+          message:
+            before == null
+              ? `Marked: ${after}.`
+              : before === after
+                ? `Marked again: still ${after}.`
+                : `Marked again: ${before} → ${after}. The total is updated.`,
+        },
+      }));
+      router.refresh();
+    } catch {
+      fail("Could not reach the app. Nothing was changed.");
+    } finally {
+      setMarkingQuestionId(null);
+    }
+  }
   // Reading one question's answer from another page: the page (and box) being pointed at.
   const [readTarget, setReadTarget] = useState<ReadTarget | null>(null);
   /** Applies an edit to one question's transcript and queues it to save. */
@@ -918,6 +966,9 @@ export function ReviewClient({
                       })
                     }
                     onSaveGrading={() => saveGrading(q.id)}
+                    onMarkQuestionAgain={transcriptMap[q.id] ? () => void markQuestionAgain(q.id) : undefined}
+                    markingQuestion={markingQuestionId === q.id || running === "grade"}
+                    markQuestionNote={markQuestionNotes[q.id] ?? null}
                   />
                   <ReadFromPage
                     submissionId={submission.id}
@@ -928,8 +979,8 @@ export function ReviewClient({
                     target={readTarget}
                     onTarget={setReadTarget}
                     onContent={(content) => setTranscriptMap((m) => ({ ...m, [q.id]: content }))}
-                    onMarkAgain={() => void runPipeline("grade")}
-                    marking={running === "grade"}
+                    onMarkAgain={() => void markQuestionAgain(q.id)}
+                    marking={markingQuestionId === q.id || running === "grade"}
                   />
                   </div>
                 ))}

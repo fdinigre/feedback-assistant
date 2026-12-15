@@ -85,6 +85,9 @@ export function QuestionPanel({
   difference,
   settling,
   onSettleDifference,
+  onMarkQuestionAgain,
+  markingQuestion = false,
+  markQuestionNote = null,
 }: {
   question: QuestionRow;
   transcript: TranscriptQuestion | null;
@@ -111,6 +114,12 @@ export function QuestionPanel({
   difference: (SheetDifference & { current: number }) | null;
   settling: boolean;
   onSettleDifference: (choice: "mine" | "app") => void;
+  /** Marks this question alone again, from its corrected reading. */
+  onMarkQuestionAgain?: () => void;
+  /** This question (or the whole paper) is being marked. */
+  markingQuestion?: boolean;
+  /** What the last "Mark this question again" did, or why it failed. */
+  markQuestionNote?: { kind: "success" | "error"; message: string } | null;
 }) {
   const disagree =
     grading && grading.proposedPoints !== grading.conservativePoints;
@@ -390,6 +399,33 @@ export function QuestionPanel({
               >
                 Accept as it stands
               </button>
+            )}
+            {onMarkQuestionAgain && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (
+                    grading &&
+                    grading.finalPoints != null &&
+                    !window.confirm(
+                      `Mark Question ${question.number} again?\n\nThe final mark you set for it (${grading.finalPoints}) is replaced by the new marking. Every other question keeps its mark.`
+                    )
+                  ) {
+                    return;
+                  }
+                  onMarkQuestionAgain();
+                }}
+                disabled={markingQuestion || savingTranscript}
+                title="Marks only this question again, from the lines as they read now. Every other question keeps its mark; the total and the levels that come from the marks are updated."
+                className="rounded-md bg-slate-900 px-2.5 py-1 font-medium text-white hover:bg-slate-700 disabled:opacity-50"
+              >
+                {markingQuestion ? "Marking…" : grading ? "Mark this question again" : "Mark this question"}
+              </button>
+            )}
+            {markQuestionNote && (
+              <span className={`font-medium ${markQuestionNote.kind === "error" ? "text-rose-700" : "text-emerald-700"}`}>
+                {markQuestionNote.message}
+              </span>
             )}
             {savingTranscript ? (
               <span>Saving…</span>

@@ -1,6 +1,8 @@
 import "server-only";
 
 import { questionsForStudent } from "@/lib/assessment/course";
+import { getVersions, keyForVersion, listVersionKeys } from "@/lib/assessment/versions";
+import { detectPaperVersion } from "@/lib/pipeline/paper-version";
 import { usesLevelThresholds } from "@/lib/assessment/bands";
 import { subjectKeyOf } from "@/lib/profiles/assessment-subject";
 import {
@@ -26,6 +28,7 @@ import {
   listTranscripts,
   listWorkedSolutions,
   solutionIsExemplar,
+  unapproveReportIfApproved,
   updateSubmission,
   upsertCriterionLevel,
   upsertGrading,
@@ -42,6 +45,8 @@ import { isCrossedOut } from "@/lib/submissions/transcript-edits";
 import { descriptorKey, recordDescriptorChecks, type DescriptorJudgment } from "@/lib/marking/descriptor-checks";
 import { taskDocumentsForGrading } from "@/lib/assessment/task-documents";
 import { runClaudeJson } from "@/lib/pipeline/run";
+import { recomputeCriterionA } from "@/lib/marking/criterion-a";
+import { settleIfSheetAgrees } from "@/lib/marks-import/pending";
 
 /** Thrown when the precondition fails: illegible flags still awaiting the teacher. */
 export class UnresolvedFlagsError extends Error {
@@ -148,7 +153,13 @@ import { computeLevel } from "@/lib/assessment/levels";
 import { effectivePoints } from "@/lib/assessment/ai-default";
 export { computeLevel };
 
-export async function gradeSubmission(submissionId: number): Promise<GradeResult> {
+/**
+ * Everything both passes need about one paper: the student, the assessment, the
+ * transcripts paired with their questions, and the key to mark against. A test
+ * printed in versions gets its own version's key here, so marking the whole paper
+ * and marking one question again can never use different keys.
+ */
+async function loadPaperForMarking(submissionId: number) {
   const submission = getSubmission(submissionId);
   if (!submission) throw new Error(`grade: submission ${submissionId} not found`);
   if (submission.status === "absent") throw new Error(`grade: submission ${submissionId} is absent`);
@@ -185,21 +196,34 @@ export async function gradeSubmission(submissionId: number): Promise<GradeResult
   const markingNotes = getApplicableMarkingInstructions(assessment.id)
     .map((m) => `- ${m.text}`)
     .join("\n");
-  const wholeNotes = markingNotes
+  let wholeNotes = markingNotes
     ? `${solutionNotes}${solutionNotes ? "\n\n" : ""}TEACHER'S MARKING NOTES (apply these; they override the defaults where they conflict):\n${markingNotes}`
     : solutionNotes;
-  const perQuestionSolution = new Map<number, string>();
+  const sharedSolution = new Map<number, string>();
   for (const w of workedSolutions) {
-    if (w.question_id != null) perQuestionSolution.set(w.question_id, w.content);
+    if (w.question_id != null) sharedSolution.set(w.question_id, w.content);
+  }
+  // A test printed in versions: the paper is marked against its own version's key.
+  // Its version is read off the paper if nobody has set it; a paper whose version
+  // is still unknown is not marked, so no one is marked against the wrong key.
+  let perQuestionSolution = sharedSolution;
+  if (getVersions(assessment.id).length > 0) {
+    const version = await detectPaperVersion(submission.id);
+    if (!version) {
+      throw new Error(
+        "This test has versions, and this paper's version could not be read. Choose it on the Upload page, then mark again."
+      );
+    }
+    perQuestionSolution = keyForVersion(assessment.id, sharedSolution, version);
+    const ownKey = listVersionKeys(assessment.id).get(version);
+    if (ownKey) wholeNotes = `${wholeNotes}${wholeNotes ? "\n\n" : ""}THIS PAPER IS VERSION ${version}. THE TEACHER'S KEY FOR VERSION ${version}:\n${ownKey}`;
   }
 
-  const criteria = assessment.criteria;
   // The class's subject decides the wording and which criteria are judged on a
   // rubric. Mathematics (or no subject set): B and D, exactly as before.
   const subjectKey = subjectKeyOf(assessment);
   const wording = wordingFor(subjectKey);
   const rubricCriteria = criteriaJudgedOnRubric(assessment, subjectKey);
-  const hasRubricCriteria = rubricCriteria.length > 0;
   // Everything the task came with — task sheet, template, checklist, exemplar — read
   // by every pass, so the points, the C judgement and the B/D level all see the same task.
   const taskDocuments = taskDocumentsForGrading(assessment.id);
@@ -209,6 +233,40 @@ export async function gradeSubmission(submissionId: number): Promise<GradeResult
     .map((t) => ({ q: questionById.get(t.question_id), tq: t.content }))
     .filter((x): x is { q: QuestionRow; tq: TranscriptQuestion } => x.q !== undefined)
     .sort((a, b) => a.q.id - b.q.id);
+
+  return {
+    submission,
+    student,
+    assessment,
+    forbiddenNames,
+    exemplar,
+    wholeNotes,
+    perQuestionSolution,
+    subjectKey,
+    wording,
+    rubricCriteria,
+    taskDocuments,
+    items,
+  };
+}
+
+export async function gradeSubmission(submissionId: number): Promise<GradeResult> {
+  const {
+    submission,
+    student,
+    assessment,
+    forbiddenNames,
+    exemplar,
+    wholeNotes,
+    perQuestionSolution,
+    subjectKey,
+    wording,
+    rubricCriteria,
+    taskDocuments,
+    items,
+  } = await loadPaperForMarking(submissionId);
+  const criteria = assessment.criteria;
+  const hasRubricCriteria = rubricCriteria.length > 0;
 
   // ===================== PASS 1 — evidence-anchored grading =====================
   // Criterion C (Communication) is judged inside this same call (no extra CLI round-trip).
@@ -448,6 +506,114 @@ export async function gradeSubmission(submissionId: number): Promise<GradeResult
 
   updateSubmission(submission.id, { status: "graded" });
   return { submissionId: submission.id, gradedQuestions: items.length, criteria: criteriaOut };
+}
+
+export type GradeQuestionResult = {
+  submissionId: number;
+  questionId: number;
+  questionNumber: string;
+  /** The mark that counts before and after, so the page can say what moved. */
+  before: number | null;
+  after: number;
+  /** Criterion A was worked out again from the marks. */
+  criterionARecomputed: boolean;
+};
+
+/**
+ * Marks ONE question of a paper again — for when the teacher has fixed what was
+ * read for it (an unreadable part, a line left out) and the rest of the paper is
+ * already right. The same two passes as a whole paper, against the same key (its
+ * own version's on a test in versions), on this question alone. The question's
+ * mark is replaced, the teacher's earlier final mark for it included, since the
+ * point is to mark the corrected reading. Then whatever follows from the marks
+ * moves with it: Criterion A, a marks-sheet difference that now agrees, and an
+ * approved report (sent back to draft). B, C and D are judgements about the whole
+ * paper and are left as they are.
+ */
+export async function gradeOneQuestion(submissionId: number, questionId: number): Promise<GradeQuestionResult> {
+  const { submission, student, assessment, forbiddenNames, exemplar, wholeNotes, perQuestionSolution, wording, rubricCriteria, taskDocuments, items } =
+    await loadPaperForMarking(submissionId);
+  const item = items.find((it) => it.q.id === questionId);
+  if (!item) {
+    throw new Error("This question has nothing read for it on this paper yet, so there is nothing to mark.");
+  }
+  const { q } = item;
+  const only = [item];
+
+  const pass1Raw = await runClaudeJson<Pass1Response | Pass1Item[]>({
+    purpose: "grade-pass1",
+    forbiddenNames,
+    prompt: buildPass1Prompt({
+      pseudonym: student.pseudonym,
+      criteria: assessment.criteria,
+      items: only,
+      perQuestionSolution,
+      wholeNotes,
+      rubricText: rubricCriteria.length > 0 ? collectRubrics(assessment.id, rubricCriteria) : "",
+      taskDocuments,
+      exemplar,
+      wording,
+      rubricCriteria,
+      // Communication is judged across the whole paper, never from one question.
+      wantsCommunication: false,
+    }),
+  });
+  const pass1: Pass1Item[] = Array.isArray(pass1Raw) ? pass1Raw : pass1Raw.questions ?? [];
+  // One question asked for: take its answer, or the only one if the number came back differently.
+  const p1 = pass1.find((p) => String(p.questionNumber).trim() === q.number.trim()) ?? (pass1.length === 1 ? pass1[0] : undefined);
+  if (!p1) throw new Error(`The marking came back without Question ${q.number}. Try again.`);
+
+  const pass2 = await runClaudeJson<Pass2Item[]>({
+    purpose: "grade-pass2",
+    forbiddenNames,
+    prompt: buildPass2Prompt({
+      pseudonym: student.pseudonym,
+      items: only,
+      perQuestionSolution,
+      wholeNotes,
+      taskDocuments,
+      wording,
+      pass1: [{ ...p1, questionNumber: q.number }],
+      exemplar,
+    }),
+  });
+  const p2 = (Array.isArray(pass2) ? pass2 : []).find((p) => String(p.questionNumber).trim() === q.number.trim()) ??
+    (Array.isArray(pass2) && pass2.length === 1 ? pass2[0] : undefined);
+
+  const proposed = clamp(p1.proposedPoints ?? 0, 0, q.max_points);
+  // The conservative pass may only lower, exactly as for a whole paper.
+  const conservative = clamp(Math.min(p2?.conservativePoints ?? proposed, proposed), 0, q.max_points);
+  const grading: GradingQuestion = {
+    questionNumber: q.number,
+    proposedPoints: proposed,
+    conservativePoints: conservative,
+    finalPoints: null,
+    evidence: scrubOutput(p1.evidence ?? "No evidence returned.", forbiddenNames).text,
+    followThrough: Boolean(p1.followThrough),
+    conservativeArgument:
+      conservative === proposed ? null : scrubOutput(p2?.conservativeArgument ?? "", forbiddenNames).text || null,
+  };
+
+  const previous = listGradings(submission.id).find((g) => g.question_id === q.id)?.content as GradingQuestion | undefined;
+  const before = previous ? effectivePoints(previous) : null;
+  upsertGrading({ submission_id: submission.id, question_id: q.id, content: grading });
+  const after = effectivePoints(grading);
+
+  let criterionARecomputed = false;
+  let reportReopened = false;
+  if (before !== after) {
+    criterionARecomputed = recomputeCriterionA(assessment, submission.id, `Question ${q.number} marked again`);
+    settleIfSheetAgrees(assessment.id, submission.id);
+    // The report was written from the old mark: an approved one goes back to draft.
+    reportReopened = unapproveReportIfApproved(submission.id);
+  }
+  // As a saved mark does: a reopened report puts the paper back to graded, and a
+  // paper not marked before counts as marked once a question is.
+  if (reportReopened || ["uploaded", "assigned", "transcribed"].includes(submission.status)) {
+    updateSubmission(submission.id, { status: "graded" });
+  }
+
+  return { submissionId: submission.id, questionId: q.id, questionNumber: q.number, before, after, criterionARecomputed };
 }
 
 /**

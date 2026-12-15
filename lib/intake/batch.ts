@@ -2,6 +2,7 @@ import "server-only";
 
 import { getAppSetting, getSubmission, listSubmissions, setAppSetting, updateSubmission } from "@/lib/db/queries";
 import type { SubmissionRow } from "@/lib/types";
+import { withoutWarning } from "@/lib/intake/question-warnings";
 
 const PAGE_COUNT_WARNING_PREFIX = "Has ";
 const NAME_MASK_WARNING = "No name mask configured for this assessment — page 1 not masked for AI upload.";
@@ -136,6 +137,22 @@ export function dropQuestionWarnings(assessmentId: number, questionNumber: strin
     if (next.length === warnings.length) continue;
     updateSubmission(s.id, { warnings: next.length > 0 ? next : null });
   }
+}
+
+/**
+ * The teacher has looked at this warning and does not need it: it is taken off the
+ * paper. A page-count warning is accepted instead, so the next upload, which
+ * recomputes those, does not bring it back.
+ */
+export function dismissWarning(submissionId: number, warning: string): void {
+  const s = getSubmission(submissionId);
+  if (!s) return;
+  if (isPageCountWarning(warning)) {
+    acceptPageCount(submissionId);
+    return;
+  }
+  const next = withoutWarning(s.warnings, warning);
+  updateSubmission(s.id, { warnings: next.length > 0 ? next : null });
 }
 
 /**

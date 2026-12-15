@@ -56,7 +56,7 @@ const SETUP = new Set([
 ]);
 
 /** Reading what a student handed in, before anything is judged. */
-const READING = new Set(["transcribe", "transcribe-reread", "transcribe-page", "project-read-pages", "ia-math-check"]);
+const READING = new Set(["paper-version", "transcribe", "transcribe-reread", "transcribe-page", "project-read-pages", "ia-math-check"]);
 
 /**
  * The kind of work a request is. Judging student work against a markscheme or a

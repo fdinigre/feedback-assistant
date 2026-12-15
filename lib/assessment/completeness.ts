@@ -1,5 +1,6 @@
 import "server-only";
 
+import { listVersionKeys } from "./versions";
 import {
   getAssessment,
   listLevelThresholds,
@@ -127,9 +128,10 @@ export function computeCompleteness(assessmentId: number): SetupCompleteness {
   // every criterion whose level does not come from points. Criterion A joins them
   // when the teacher has chosen descriptors over points for this task.
   const needsRubric = criteriaJudgedOnRubric(assessment, subjectKeyOf(assessment));
-  const hasWholeAssessmentSolution = listWorkedSolutions(assessmentId).some(
-    (ws) => ws.question_id === null && ws.content.trim().length > 0
-  );
+  const hasWholeAssessmentSolution =
+    listWorkedSolutions(assessmentId).some((ws) => ws.question_id === null && ws.content.trim().length > 0) ||
+    // A test printed in versions may have only each version's own key.
+    listVersionKeys(assessmentId).size > 0;
   // A B/C/D task often comes with an exemplar or a worked solution as a document of
   // its own. Either one is the reference the grader reads, so asking for the same
   // thing again in the notes box would only hold the task up.

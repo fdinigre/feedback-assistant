@@ -12,10 +12,12 @@ import {
   getSubmission,
   listQuestions,
   listTranscripts,
+  unapproveReportIfApproved,
   updateSubmission,
   upsertGrading,
 } from "@/lib/db/queries";
 import type {
+  AssessmentRow,
   DpGradingQuestion,
   DpGradingSubpart,
   DpMarkAward,
@@ -28,7 +30,8 @@ import type {
 } from "@/lib/types";
 import { getForbiddenNames, scrubOutput } from "@/lib/pipeline/guards";
 import { runClaudeJson } from "@/lib/pipeline/run";
-import { recomputeAndPersistDpResult } from "@/lib/submissions/dp-grading";
+import { getDpGrading, recomputeAndPersistDpResult } from "@/lib/submissions/dp-grading";
+import { pickFinal, sumQuestionMarks } from "@/lib/submissions/dp-calc";
 import type { RunClaudeOptions } from "@/lib/ai/claude";
 
 // ---------------------------------------------------------------------------
@@ -417,6 +420,29 @@ function loadExaminerInstructions(assessmentId: number): string | null {
   return null;
 }
 
+/** The rules every DP question is marked by: the class's, the paper's examiner notes, her own notes. */
+function dpMarkingRules(assessment: AssessmentRow): { rules: string; subjectTitle: string } {
+  const examiner = loadExaminerInstructions(assessment.id);
+  const markingNotes = getApplicableMarkingInstructions(assessment.id)
+    .map((m) => `- ${m.text}`)
+    .join("\n");
+  // The class's rules: her own text, else the subject's starting text (for
+  // mathematics, the summary the app always used, word for word).
+  const cls = assessment.class_id !== null ? getClass(assessment.class_id) : undefined;
+  const subjectTitle = dpSubjectTitle(cls?.subject);
+  const rules = [
+    dpRulesFor(cls),
+    examiner ? `PAPER-SPECIFIC INSTRUCTIONS TO EXAMINERS (these take precedence):\n${examiner}` : null,
+    markingNotes
+      ? `TEACHER'S MARKING NOTES (apply these; they override the defaults where they conflict):\n${markingNotes}`
+      : null,
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+
+  return { rules, subjectTitle };
+}
+
 /** Grades one DP submission mark-by-mark and persists gradings + dp_result. */
 export async function gradeDpSubmission(submissionId: number): Promise<GradeDpResult> {
   const submission = getSubmission(submissionId);
@@ -447,23 +473,7 @@ export async function gradeDpSubmission(submissionId: number): Promise<GradeDpRe
   // on the review page until she settles the line.
 
   const forbiddenNames = getForbiddenNames(student.class_id);
-  const examiner = loadExaminerInstructions(assessment.id);
-  const markingNotes = getApplicableMarkingInstructions(assessment.id)
-    .map((m) => `- ${m.text}`)
-    .join("\n");
-  // The class's rules: her own text, else the subject's starting text (for
-  // mathematics, the summary the app always used, word for word).
-  const cls = assessment.class_id !== null ? getClass(assessment.class_id) : undefined;
-  const subjectTitle = dpSubjectTitle(cls?.subject);
-  const rules = [
-    dpRulesFor(cls),
-    examiner ? `PAPER-SPECIFIC INSTRUCTIONS TO EXAMINERS (these take precedence):\n${examiner}` : null,
-    markingNotes
-      ? `TEACHER'S MARKING NOTES (apply these; they override the defaults where they conflict):\n${markingNotes}`
-      : null,
-  ]
-    .filter(Boolean)
-    .join("\n\n");
+  const { rules, subjectTitle } = dpMarkingRules(assessment);
 
   const items = transcripts
     .map((t) => ({ q: questionById.get(t.question_id), tq: t.content }))
@@ -529,6 +539,62 @@ export async function gradeDpSubmission(submissionId: number): Promise<GradeDpRe
     pct,
     grade,
   };
+}
+
+export type GradeDpQuestionResult = {
+  submissionId: number;
+  questionId: number;
+  questionNumber: string;
+  before: number | null;
+  after: number;
+  pct: number;
+  grade: number;
+};
+
+/**
+ * Marks ONE question of a DP paper again, after the teacher has fixed what was
+ * read for it. The question's marks are replaced (marks she ticked by hand on it
+ * included, since the point is to mark the corrected reading); every other
+ * question keeps its marks. The paper's total, percentage and grade are worked out
+ * again, and an approved report goes back to draft if the marks moved.
+ */
+export async function gradeOneDpQuestion(submissionId: number, questionId: number): Promise<GradeDpQuestionResult> {
+  const submission = getSubmission(submissionId);
+  if (!submission) throw new Error(`grade-dp: submission ${submissionId} not found`);
+  if (submission.status === "absent") throw new Error(`grade-dp: submission ${submissionId} is absent`);
+  if (submission.student_id == null) throw new Error(`grade-dp: submission ${submissionId} has no student assigned`);
+  const student = getStudent(submission.student_id);
+  if (!student) throw new Error(`grade-dp: student ${submission.student_id} not found`);
+  const assessment = getAssessment(submission.assessment_id);
+  if (!assessment || assessment.programme !== "DP") {
+    throw new Error(`grade-dp: submission ${submissionId} is not on a DP assessment`);
+  }
+  const q = listQuestions(assessment.id).find((x) => x.id === questionId);
+  if (!q) throw new Error("This question is not on this paper's assessment.");
+  if (!q.dp_scheme) throw new Error(`Question ${q.number} has no mark scheme yet, so it cannot be marked.`);
+  const tq = listTranscripts(submission.id).find((t) => t.question_id === questionId)?.content;
+  if (!tq) throw new Error("This question has nothing read for it on this paper yet, so there is nothing to mark.");
+
+  const { rules, subjectTitle } = dpMarkingRules(assessment);
+  const previous = getDpGrading(submission.id, q.id)?.content;
+  const before = previous ? sumQuestionMarks(previous, q.dp_scheme, pickFinal) : null;
+
+  const grading = await gradeDpQuestion(tq, q.dp_scheme, rules, {
+    subjectTitle,
+    questionNumber: q.number,
+    pseudonym: student.pseudonym,
+    forbiddenNames: getForbiddenNames(student.class_id),
+    runJson: runClaudeJson as DpJsonRunner,
+  });
+  upsertGrading({ submission_id: submission.id, question_id: q.id, content: grading as unknown as GradingQuestion });
+  const after = sumQuestionMarks(grading, q.dp_scheme, pickFinal);
+
+  const { pct, grade } = recomputeAndPersistDpResult(assessment.id, submission.id);
+  const reportReopened = before !== after && unapproveReportIfApproved(submission.id);
+  if (reportReopened || ["uploaded", "assigned", "transcribed"].includes(submission.status)) {
+    updateSubmission(submission.id, { status: "graded" });
+  }
+  return { submissionId: submission.id, questionId: q.id, questionNumber: q.number, before, after, pct, grade };
 }
 
 /** Sum of mark values whose conservative (skeptical) judgment kept them awarded. */

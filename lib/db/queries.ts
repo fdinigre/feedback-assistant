@@ -4,6 +4,7 @@ import { parseIaCriterionNotes, serializeIaCriterionNotes, type IaCriterionNotes
 
 import { getDb } from "@/lib/db";
 import type { PaperAnnotation } from "@/lib/annotate/annotated-paper";
+import { numberWordsToDigits } from "@/lib/pipeline/question-labels";
 import { readSavedSummary, type PaperSummary } from "@/lib/annotate/summary";
 import type {
   AiRequestRow,
@@ -1270,7 +1271,9 @@ function compareQuestionNumbers(a: string, b: string): number {
 }
 
 function questionSortKey(number: string): { prefix: string; num: number; rest: string } {
-  const m = number.trim().match(/^([A-Za-z]*)\s*(\d*)(.*)$/);
+  // "Four (a)" is question 4, not a section called FOUR: sorted as words, a paper
+  // numbered One to Four came out Four, One, Three, Two.
+  const m = numberWordsToDigits(number).trim().match(/^([A-Za-z]*)\s*(\d*)(.*)$/);
   const prefix = (m?.[1] ?? "").toUpperCase();
   const digits = m?.[2] ?? "";
   return {
@@ -1450,9 +1453,10 @@ export function deleteLevelThreshold(id: number): void {
 // worked_solutions
 // ---------------------------------------------------------------------------
 
+/** The key shared by every paper. An entry kept for one version of the test is read in lib/assessment/versions.ts. */
 export function listWorkedSolutions(assessmentId: number): WorkedSolutionRow[] {
   return getDb()
-    .prepare("SELECT * FROM worked_solutions WHERE assessment_id = ? ORDER BY id")
+    .prepare("SELECT * FROM worked_solutions WHERE assessment_id = ? AND version IS NULL ORDER BY id")
     .all(assessmentId) as RawWorkedSolutionRow[];
 }
 

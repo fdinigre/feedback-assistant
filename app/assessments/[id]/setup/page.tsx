@@ -51,6 +51,9 @@ import { PaperAutofill } from "./_components/PaperAutofill";
 import { WorkedSolutionUpload } from "./_components/WorkedSolutionUpload";
 import { ThresholdsForm } from "./_components/ThresholdsForm";
 import { ProposeKey } from "./_components/ProposeKey";
+import { TestVersions } from "./_components/TestVersions";
+import { getVersions, listVersionKeys, listVersionSolutions, versionPaper } from "@/lib/assessment/versions";
+import { saveVersionSolutionAction } from "@/lib/assessment/version-actions";
 import { isFmTest, isProject } from "@/lib/assessment/course";
 import { DpSetup } from "./_components/DpSetup";
 import { RemoveQuestionButton } from "./_components/RemoveQuestionButton";
@@ -145,6 +148,13 @@ export default async function AssessmentSetupPage({
       ? "paper"
       : null;
   const fmTest = isFmTest(assessment);
+  // Versions of a points test (A, B, C): [] for every other assessment.
+  const versions = fmTest ? getVersions(assessmentId) : [];
+  const versionKey = new Map(
+    (versions.length > 0 ? listVersionSolutions(assessmentId) : []).map((r) => [`${r.question_id}:${r.version}`, r.content] as const)
+  );
+  const versionKeys = versions.length > 0 ? listVersionKeys(assessmentId) : new Map<string, string>();
+  const versionPapersMissing = versions.filter((v) => !versionPaper(assessment, versions, v.label)).map((v) => v.label);
   // The level band sorts a question into a Criterion A threshold band, so it is
   // only asked for when the assessment has Criterion A. Without it (and without
   // the Financial Math variant picker) the question row loses a column.
@@ -372,6 +382,21 @@ export default async function AssessmentSetupPage({
           <div className="mt-3">
             <PaperAutofill assessmentId={assessmentId} />
           </div>
+        </section>
+      )}
+
+      {fmTest && (
+        <section className="look-panel mt-8">
+          <h2 id="setup-versions" className="scroll-mt-4 text-lg font-semibold text-slate-900">Versions</h2>
+          <TestVersions
+            assessmentId={assessmentId}
+            hasBlankTest={assessment.paper_file !== null}
+            versions={versions.map((v, i) => ({
+              label: v.label,
+              hasPaper: i === 0 ? assessment.paper_file !== null : v.paperFile !== null,
+              key: versionKeys.get(v.label) ?? "",
+            }))}
+          />
         </section>
       )}
 
@@ -637,7 +662,14 @@ export default async function AssessmentSetupPage({
               : "Whole-assessment notes: full/partial credit rules, including follow-through."}
         </p>
         {!fmTest && <SolutionRole assessmentId={assessmentId} exemplar={solutionIsExemplar(assessmentId)} />}
-        {!isRubricTask && (
+        {versions.length > 0 && (
+          <p className="mt-2 rounded-md border border-blue-200 bg-blue-50 px-3 py-2 text-sm text-blue-900">
+            This test has versions: upload each version&rsquo;s key under{" "}
+            <a href="#setup-versions" className="font-medium underline">Versions</a>. What you write in the box below
+            applies to every version (general rules such as rounding and follow-through).
+          </p>
+        )}
+        {!isRubricTask && versions.length === 0 && (
           <div className="mt-3">
             <WorkedSolutionUpload assessmentId={assessmentId} />
           </div>
@@ -648,6 +680,12 @@ export default async function AssessmentSetupPage({
               assessmentId={assessmentId}
               hasPaper={assessment.paper_file !== null}
               questionCount={questions.length}
+              blockedReason={
+                assessment.paper_file !== null && versionPapersMissing.length > 0
+                  ? `Upload the blank paper for Version ${versionPapersMissing.join(", ")} (under Versions) first.`
+                  : null
+              }
+              versionLabels={versions.map((v) => v.label)}
             />
           </div>
         )}
@@ -668,12 +706,40 @@ export default async function AssessmentSetupPage({
             {questions.map((q) => (
               <div key={q.id} className="space-y-1">
                 <p className="text-xs font-medium text-slate-600">Question {q.number}</p>
+                {versions.length > 0 && (
+                  <p className="text-xs text-slate-500">All versions, unless a version has its own key below</p>
+                )}
                 <NotesForm
                   action={saveQuestionWorkedSolution.bind(null, assessmentId, q.id)}
                   defaultValue={perQuestionSolutions.get(q.id)?.content ?? ""}
                   rows={3}
-                  placeholder="Optional: notes specific to this question"
+                  placeholder={versions.length > 0 ? "The key for every version" : "Optional: notes specific to this question"}
                 />
+                {versions.length > 0 && (
+                  <details
+                    open={versions.some((v) => versionKey.has(`${q.id}:${v.label}`))}
+                    className="rounded-md border border-slate-200 bg-slate-50 px-3 py-2"
+                  >
+                    <summary className="cursor-pointer text-xs font-medium text-slate-700">
+                      Different on each version
+                      {versions.some((v) => versionKey.has(`${q.id}:${v.label}`)) &&
+                        ` (own key: ${versions.filter((v) => versionKey.has(`${q.id}:${v.label}`)).map((v) => v.label).join(", ")})`}
+                    </summary>
+                    <div className="mt-2 space-y-2">
+                      {versions.map((v) => (
+                        <div key={v.label} className="space-y-1">
+                          <p className="text-xs font-medium text-slate-600">Version {v.label}</p>
+                          <NotesForm
+                            action={saveVersionSolutionAction.bind(null, assessmentId, q.id, v.label)}
+                            defaultValue={versionKey.get(`${q.id}:${v.label}`) ?? ""}
+                            rows={3}
+                            placeholder="Empty: this version uses the key above"
+                          />
+                        </div>
+                      ))}
+                    </div>
+                  </details>
+                )}
               </div>
             ))}
           </div>

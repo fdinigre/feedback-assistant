@@ -30,12 +30,12 @@ export function useTranscriptAutosave(
   const [status, setStatus] = useState<Record<number, SaveStatus | undefined>>({});
 
   const save = useCallback(
-    async (questionId: number, keepalive = false) => {
+    async (questionId: number, keepalive = false): Promise<boolean> => {
       clearTimeout(timers.current.get(questionId));
       timers.current.delete(questionId);
       dirty.current.delete(questionId);
       const content = latest.current[questionId];
-      if (!content) return;
+      if (!content) return true;
       if (!keepalive) {
         setSaving((s) => ({ ...s, [questionId]: true }));
         setStatus((s) => ({ ...s, [questionId]: undefined }));
@@ -47,9 +47,10 @@ export function useTranscriptAutosave(
           body: JSON.stringify({ submissionId, questionId, content, mode: "autosave" }),
           keepalive,
         });
-        if (keepalive) return;
+        if (keepalive) return res.ok;
         if (res.ok) {
           setStatus((s) => ({ ...s, [questionId]: { kind: "success" } }));
+          return true;
         } else {
           const json = await res.json().catch(() => null);
           setStatus((s) => ({
@@ -59,13 +60,15 @@ export function useTranscriptAutosave(
               message: (json && (json.error as string)) ?? `Couldn't save (${res.status}).`,
             },
           }));
+          return false;
         }
       } catch {
-        if (keepalive) return;
+        if (keepalive) return false;
         setStatus((s) => ({
           ...s,
           [questionId]: { kind: "error", message: "Couldn't reach the app — not saved yet." },
         }));
+        return false;
       } finally {
         if (!keepalive) setSaving((s) => ({ ...s, [questionId]: false }));
       }
@@ -128,10 +131,21 @@ export function useTranscriptAutosave(
   /** For "Try again" after a failed save: send it now. */
   const saveNow = useCallback((questionId: number) => void save(questionId), [save]);
 
+  /**
+   * Sends this question's edits now and waits for them to land, so marking it
+   * again reads what is on screen. True when saved, or when there was nothing to save.
+   */
+  const flush = useCallback(
+    // Only an edit still waiting is sent: what is on file may be newer than this
+    // screen's copy (lines just kept from another page are saved by that box).
+    async (questionId: number) => (dirty.current.has(questionId) ? save(questionId) : true),
+    [save]
+  );
+
   const stateOf = (questionId: number): TranscriptSaveState => ({
     saving: !!saving[questionId],
     status: status[questionId],
   });
 
-  return { markDirty, saveNow, stateOf };
+  return { markDirty, saveNow, flush, stateOf };
 }

@@ -59,6 +59,11 @@ const COMMON_WORDS = new Set([
   "functions", "model", "models", "result", "results",
 ]);
 
+/** An ordinary word that a name part may also be ("Will", "Hope"): matched only as written. */
+export function isCommonWord(word: string): boolean {
+  return COMMON_WORDS.has(word.toLowerCase());
+}
+
 /**
  * Splits a full name into searchable parts (>= 3 chars). Short particles ("de",
  * "la", initials) are dropped: they cause too many false-positive matches in

@@ -28,7 +28,8 @@ import {
 import { Breadcrumb } from "@/app/_components/Breadcrumb";
 import { LookStats } from "@/app/_components/LookStats";
 import { warningFix } from "@/lib/intake/warning-fix";
-import { acceptPageCountAction, addPaperlessAction, assignStudent, markAbsent, saveScratchPages, undoAbsent } from "./actions";
+import { warningsForCurrentQuestions } from "@/lib/intake/question-warnings";
+import { acceptPageCountAction, addPaperlessAction, dismissWarningAction, assignStudent, markAbsent, saveScratchPages, undoAbsent } from "./actions";
 import { DpSubmissionPipeline } from "./_components/DpSubmissionPipeline";
 import { RunAllPipeline, type BatchItem } from "./_components/RunAllPipeline";
 import { isFmTest, isProject } from "@/lib/assessment/course";
@@ -44,6 +45,8 @@ import { StudentPicker, type PickerGroup } from "./_components/StudentPicker";
 import { buildGradesTable } from "@/lib/assessment/grades-table";
 import { listSheetDifferences, openCombinedDifferences } from "@/lib/marks-import/pending";
 import { DeleteSubmissionButton } from "./_components/DeleteSubmissionButton";
+import { DetectVersions, PaperVersionSelect } from "./_components/PaperVersion";
+import { getVersions, submissionVersions } from "@/lib/assessment/versions";
 import { SubmissionFiles } from "./_components/SubmissionFiles";
 import { subjectKeyOf } from "@/lib/profiles/assessment-subject";
 import { wordingFor } from "@/lib/profiles/marking";
@@ -108,6 +111,9 @@ export default async function SubmissionsPage({
   }
 
   const submissions = listSubmissions(assessmentId);
+  // A test printed in versions (A, B, C): each paper says which one it is.
+  const versionLabels = getVersions(assessmentId).map((v) => v.label);
+  const paperVersions = versionLabels.length > 0 ? submissionVersions(assessmentId) : new Map<number, string>();
   // An assessment belongs to exactly one class, so only that class's students
   // can be assigned a scan or marked absent. Rows created before assessments
   // were class-scoped have class_id NULL and keep the old grade-wide roster.
@@ -160,8 +166,14 @@ export default async function SubmissionsPage({
   // must not be shown — it would claim, wrongly, that page 1 is unmasked. The same
   // goes once the teacher has said the papers carry no names: there is nothing to mask.
   const hasNameMask = assessment.name_masks.length > 0 || assessment.no_name_mask;
+  // A warning about a question that has since been removed from the setup
+  // ("Question 7 not found in scan") no longer points at anything: it is not shown.
+  const questionNumbers = listQuestions(assessmentId).map((q) => q.number);
   const visibleWarnings = (warnings: string[] | null): string[] =>
-    hasNameMask ? warningsWithoutMissingNameMask(warnings) : (warnings ?? []);
+    warningsForCurrentQuestions(
+      hasNameMask ? warningsWithoutMissingNameMask(warnings) : warnings,
+      questionNumbers
+    );
 
   // Batch pipeline: every submission that has a student assigned and isn't absent or a duplicate.
   const batchItems: BatchItem[] = submissions
@@ -329,6 +341,12 @@ export default async function SubmissionsPage({
       {/* Anchored: "no student assigned" on a review page links here. */}
       <section id="assignment" className="look-panel mt-10 scroll-mt-4">
         <h2 className="text-lg font-semibold">Assignment</h2>
+        {versionLabels.length > 0 && pdfSubmissions.length > 0 && (
+          <DetectVersions
+            assessmentId={assessmentId}
+            unset={pdfSubmissions.filter((s) => s.status !== "absent" && !paperVersions.has(s.id)).length}
+          />
+        )}
         {pdfSubmissions.length === 0 ? (
           <p className="mt-2 text-sm text-slate-500">No PDFs uploaded yet.</p>
         ) : (
@@ -343,12 +361,23 @@ export default async function SubmissionsPage({
                 <div key={s.id} id={`submission-${s.id}`} className="scroll-mt-4 rounded-md border border-slate-200 p-4">
                   <div className="flex flex-wrap items-start gap-4">
                     {(s.page_count ?? 0) > 0 ? (
-                      // eslint-disable-next-line @next/next/no-img-element
-                      <img
-                        src={`/api/pages/${s.id}/1`}
-                        alt={`First page of ${filename}`}
-                        className="h-32 w-auto rounded border border-slate-200 object-contain"
-                      />
+                      // The name is handwritten at the top of the first page, and it is
+                      // what a paper is assigned by: the top of the page is shown wide
+                      // enough to read it, and a click opens the whole page.
+                      <a
+                        href={`/api/pages/${s.id}/1`}
+                        target="_blank"
+                        rel="noreferrer"
+                        title="Open the whole first page"
+                        className="block h-56 w-96 max-w-full shrink-0 overflow-hidden rounded border border-slate-200 bg-white"
+                      >
+                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                        <img
+                          src={`/api/pages/${s.id}/1`}
+                          alt={`Top of the first page of ${filename}`}
+                          className="block w-full"
+                        />
+                      </a>
                     ) : (
                       <div className="flex h-32 w-24 items-center justify-center rounded border border-dashed border-slate-300 px-2 text-center text-xs text-slate-500">
                         Typed files only
@@ -366,6 +395,9 @@ export default async function SubmissionsPage({
                       <p className="mt-1 text-sm text-slate-500">
                         {s.page_count ?? "?"} page{s.page_count === 1 ? "" : "s"}
                       </p>
+                      {versionLabels.length > 0 && s.status !== "absent" && (
+                        <PaperVersionSelect submissionId={s.id} labels={versionLabels} current={paperVersions.get(s.id) ?? null} />
+                      )}
                       <SubmissionFiles submissionId={s.id} />
                       {failedFor === s.id && failedUploads.length > 0 && (
                         <ul className="mt-2 space-y-1 rounded border border-red-200 bg-red-50 px-2 py-1.5 text-sm text-red-800">
@@ -404,6 +436,16 @@ export default async function SubmissionsPage({
                                   className="rounded-md border border-amber-300 bg-white px-2.5 py-1 text-sm font-medium text-amber-900 hover:bg-amber-100"
                                 >
                                   It&rsquo;s fine
+                                </SubmitButton>
+                              </form>
+                            )}
+                            {!isPageCountWarning(w) && (
+                              <form action={dismissWarningAction.bind(null, s.id, w)} className="ml-auto">
+                                <SubmitButton
+                                  pendingLabel="Dismissing…"
+                                  className="rounded-md border border-amber-300 bg-white px-2.5 py-1 text-sm font-medium text-amber-900 hover:bg-amber-100"
+                                >
+                                  Dismiss
                                 </SubmitButton>
                               </form>
                             )}

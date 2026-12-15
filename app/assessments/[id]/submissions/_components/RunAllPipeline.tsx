@@ -294,6 +294,14 @@ export function RunAllPipeline({
                 again replaces the AI&rsquo;s marks, evidence and levels, and keeps the marks you
                 saved, the levels you set on B/C/D and the descriptors you ticked. Writing the report
                 again replaces its text — including one you had approved, which goes back to draft.
+                {!project && (
+                  <>
+                    {" "}
+                    Transcribing again reads the scan from the start: it replaces what was read
+                    before, including any fixes you made to the reading, and the paper then needs
+                    grading again.
+                  </>
+                )}
               </p>
               <div className="mt-2 flex flex-wrap items-center gap-2">
                 <button
@@ -310,6 +318,18 @@ export function RunAllPipeline({
                 >
                   Clear
                 </button>
+                {/* A reading that went wrong for a whole class (question labels that did not
+                    line up) could not be redone: only grading and reports were offered here. */}
+                {!project && (
+                  <button
+                    type="button"
+                    onClick={() => runStage("transcribe", chosen)}
+                    disabled={busy || chosen.length === 0}
+                    className="rounded-md border border-blue-600 bg-white px-3 py-1.5 text-sm font-medium text-blue-700 hover:bg-blue-50 disabled:cursor-not-allowed disabled:border-slate-300 disabled:text-slate-400"
+                  >
+                    {activeStage === "transcribe" ? "Transcribing…" : `Transcribe ${chosen.length} selected`}
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => runStage("grade", chosen)}

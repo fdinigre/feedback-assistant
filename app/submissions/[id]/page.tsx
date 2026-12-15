@@ -17,9 +17,12 @@ import {
 } from "@/lib/db/queries";
 import { computeSubmissionNav } from "@/lib/submissions/nav";
 import { isProject, questionsForStudent } from "@/lib/assessment/course";
+import { getSubmissionVersion, getVersions } from "@/lib/assessment/versions";
+import { PaperVersionSelect } from "@/app/assessments/[id]/submissions/_components/PaperVersion";
 import { listWaitingDifferencesForSubmission } from "@/lib/marks-import/pending";
 import { listDpGradings } from "@/lib/submissions/dp-grading";
 import { warningsWithoutMissingNameMask } from "@/lib/intake/batch";
+import { warningsForCurrentQuestions } from "@/lib/intake/question-warnings";
 import { ReviewClient } from "./_components/ReviewClient";
 import { DpReviewClient } from "./_components/DpReviewClient";
 import { ProjectReviewClient } from "./_components/ProjectReviewClient";
@@ -84,16 +87,16 @@ export default async function SubmissionReviewPage({
   // Drop the upload-time "no name mask configured" warning once the assessment
   // has a mask: saving one re-masks the already-uploaded scans, so the stored
   // warning no longer describes the pages that get sent to the AI.
-  const reviewed =
-    assessment.name_masks.length > 0
-      ? {
-          ...submission,
-          warnings: (() => {
-            const kept = warningsWithoutMissingNameMask(submission.warnings);
-            return kept.length > 0 ? kept : null;
-          })(),
-        }
-      : submission;
+  // Warnings about a question since removed from the setup are not shown either.
+  const reviewed = (() => {
+    const kept = warningsForCurrentQuestions(
+      assessment.name_masks.length > 0
+        ? warningsWithoutMissingNameMask(submission.warnings)
+        : submission.warnings,
+      listQuestions(assessment.id).map((q) => q.number)
+    );
+    return { ...submission, warnings: kept.length > 0 ? kept : null };
+  })();
 
   const student = submission.student_id ? (getStudentShown(submission.student_id) ?? null) : null;
   // A modified student sits the modified variant of the paper.
@@ -164,6 +167,8 @@ export default async function SubmissionReviewPage({
   }
 
   const savedAnnotations = getPaperAnnotations(submission.id);
+  // A test printed in versions: which one this paper is, and so which key marks it.
+  const versionLabels = getVersions(assessment.id).map((v) => v.label);
   return (
     <div className="space-y-4">
       <MarkingNotes
@@ -171,6 +176,18 @@ export default async function SubmissionReviewPage({
         programme={assessment.programme}
         applicable={markingNotes}
       />
+      {versionLabels.length > 0 && (
+        <div className="rounded-md border border-slate-200 bg-white px-4 py-2">
+          <PaperVersionSelect
+            submissionId={submission.id}
+            labels={versionLabels}
+            current={getSubmissionVersion(submission.id)}
+          />
+          <p className="text-xs text-slate-500">
+            Marked against this version&rsquo;s key. If you change it after marking, mark the paper again.
+          </p>
+        </div>
+      )}
       <ReviewClient
       submission={reviewed}
       assessment={assessment}

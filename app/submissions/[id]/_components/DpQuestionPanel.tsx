@@ -141,6 +141,9 @@ export function DpQuestionPanel({
   differences = [],
   settlingParts = {},
   onSettleDifference,
+  onMarkQuestionAgain,
+  markingQuestion = false,
+  markQuestionNote = null,
 }: {
   question: QuestionRow;
   transcript: TranscriptQuestion | null;
@@ -167,6 +170,12 @@ export function DpQuestionPanel({
   /** Which of those are being saved, keyed "<questionId>:<part>". */
   settlingParts?: Record<string, boolean>;
   onSettleDifference?: (difference: SheetDifference, choice: "mine" | "app") => void;
+  /** Marks this question alone again, from its corrected reading. */
+  onMarkQuestionAgain?: () => void;
+  /** This question (or the whole paper) is being marked. */
+  markingQuestion?: boolean;
+  /** What the last "Mark this question again" did, or why it failed. */
+  markQuestionNote?: { kind: "success" | "error"; message: string } | null;
 }) {
   const scheme: DpQuestionScheme | null = question.dp_scheme;
   const [seenFlags, setSeenFlags] = useState<Set<string>>(new Set());
@@ -428,6 +437,41 @@ export function DpQuestionPanel({
               >
                 Accept as it stands
               </button>
+            )}
+            {onMarkQuestionAgain && (
+              <button
+                type="button"
+                onClick={() => {
+                  // Marks she ticked, or a mark from her sheet, are replaced by the new marking.
+                  const handSet =
+                    !!grading &&
+                    (typeof grading.teacherPoints === "number" ||
+                      (grading.subparts ?? []).some(
+                        (sp) =>
+                          typeof sp.teacherPoints === "number" ||
+                          (sp.awards ?? []).some((a) => a.finalAwarded != null)
+                      ));
+                  if (
+                    handSet &&
+                    !window.confirm(
+                      `Mark Question ${question.number} again?\n\nThe marks you set by hand on this question are replaced by the new marking. Every other question keeps its marks.`
+                    )
+                  ) {
+                    return;
+                  }
+                  onMarkQuestionAgain();
+                }}
+                disabled={markingQuestion || savingTranscript}
+                title="Marks only this question again, from the lines as they read now. Every other question keeps its marks; the total, percentage and grade are updated."
+                className="rounded-md bg-slate-900 px-2.5 py-1 font-medium text-white hover:bg-slate-700 disabled:opacity-50"
+              >
+                {markingQuestion ? "Marking…" : grading ? "Mark this question again" : "Mark this question"}
+              </button>
+            )}
+            {markQuestionNote && (
+              <span className={`font-medium ${markQuestionNote.kind === "error" ? "text-rose-700" : "text-emerald-700"}`}>
+                {markQuestionNote.message}
+              </span>
             )}
             {savingTranscript ? (
               <span>Saving…</span>
