@@ -4,6 +4,9 @@ import Link from "next/link";
 import { Breadcrumb } from "@/app/_components/Breadcrumb";
 import { getAppSetting, listLearningTargetAliases, listLearningTargetUsage, type LearningTargetUsage } from "@/lib/db/queries";
 import { COURSES, courseName, isLibraryCode } from "@/lib/learning-targets/library";
+import { AI_SL_CHECKLIST, AI_SL_FEEDS } from "@/lib/learning-targets/ai-sl-checklist";
+
+const CHECKLIST_BY_CODE = new Map(AI_SL_CHECKLIST.map((r) => [r.code, r]));
 import { approveLearningTargetAction, mergeLearningTargetAction, removeLearningTargetAction } from "./actions";
 
 export const dynamic = "force-dynamic";
@@ -172,6 +175,22 @@ export default async function LearningTargetLibraryPage() {
                       <span className="pt-0.5 font-mono text-xs text-slate-500">{t.code}</span>
                       <div>
                         <p className="text-sm text-slate-900">{t.name}</p>
+                        {t.code && CHECKLIST_BY_CODE.has(t.code) && (() => {
+                          const c = CHECKLIST_BY_CODE.get(t.code)!;
+                          return (
+                            <p className="mt-0.5 text-xs text-slate-600">
+                              Checklist {c.key}
+                              {c.gdc && " · GDC"}
+                              {c.exam && <> · <span className="italic">{c.exam}</span></>}
+                              {c.pastPapers.length > 0 && ` · Past papers: ${c.pastPapers.join(", ")}`}
+                            </p>
+                          );
+                        })()}
+                        {t.code && AI_SL_FEEDS[t.code] && (
+                          <p className="mt-0.5 text-xs text-slate-600">
+                            Wider target: its marks count towards checklist {AI_SL_FEEDS[t.code].join(", ")}
+                          </p>
+                        )}
                         <p className="mt-0.5 text-xs text-slate-500">
                           {t.questions === 0
                             ? "Not on a paper yet"

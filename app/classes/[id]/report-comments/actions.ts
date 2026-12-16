@@ -1,12 +1,15 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { getSelfDirectionDecision, getStudent, namesHidden, setSelfDirectionDecision, shownStudent } from "@/lib/db/queries";
-import { saveSemesterReport, setSemesterReportEntered } from "@/lib/db/semester-reports";
+import { getClass, getSelfDirectionDecision, getStudent, listStudents, namesHidden, setSelfDirectionDecision, shownStudent } from "@/lib/db/queries";
+import { getSemesterReport, saveSemesterReport, setSemesterReportEntered } from "@/lib/db/semester-reports";
+import { addCommentModel, removeCommentModel } from "@/lib/report-comments/style";
 import { draftComment } from "@/lib/report-comments/draft";
+import { matchComments } from "@/lib/report-comments/import";
+import { anonymiser } from "@/lib/report-comments/evidence";
 import { addSemesterToProfiles } from "@/lib/report-comments/to-profile";
 import { isSelfDirectionLevel } from "@/lib/report-comments/rules";
-import { nameRegex } from "@/lib/pipeline/guards";
+import { getForbiddenNames, nameRegex, scrubOutput } from "@/lib/pipeline/guards";
 import { firstNameOf } from "@/lib/render/names";
 import type { StudentRow } from "@/lib/types";
 
@@ -224,4 +227,126 @@ export async function saveClassRowsAction(
   }
   revalidatePath(`/classes/${classId}/report-comments`);
   return { error: null, saved: checked.length };
+}
+
+/** Her rewritten comment, as stored ({{NAME}} for the name), with any other class-list name taken out too. */
+function modelText(studentId: number, semester: string): string | null {
+  const text = getSemesterReport(studentId, semester)?.comment.trim() ?? "";
+  if (!text) return null;
+  return scrubOutput(text, getForbiddenNames()).text;
+}
+
+function setModel(student: StudentRow, semester: string, on: boolean): string | null {
+  if (!on) {
+    removeCommentModel(`${student.id}-${semester}`);
+    return null;
+  }
+  const text = modelText(student.id, semester);
+  if (!text) return "Write or save a comment first.";
+  addCommentModel({ text, studentId: student.id, semester, className: getClass(student.class_id)?.name ?? "" });
+  return null;
+}
+
+/**
+ * "Use as a model": the comment on screen is saved, then kept as an example the
+ * next drafts are written to read like. Pressed again, it is taken off.
+ */
+export async function setModelAction(
+  classId: number,
+  studentId: number,
+  semester: string,
+  on: boolean,
+  prev: ReportFormState,
+  form: FormData
+): Promise<ReportFormState> {
+  const student = getStudent(studentId);
+  if (!student || student.class_id !== classId) return { done: prev.done, error: "Student not found in this class." };
+  if (!SEMESTER.test(semester)) return { done: prev.done, error: "Unknown semester." };
+  const input = readInput(form);
+  if (typeof input === "string") return { done: prev.done, error: input };
+  save(student, semester, input);
+  const error = setModel(student, semester, on);
+  if (error) return { done: prev.done, error };
+  refresh(classId, studentId);
+  revalidatePath("/settings");
+  return { done: prev.done + 1, error: null };
+}
+
+/** The class table's version: uses the comment as saved. */
+export async function setModelFromSavedAction(
+  classId: number,
+  studentId: number,
+  semester: string,
+  on: boolean
+): Promise<{ error: string | null }> {
+  const student = getStudent(studentId);
+  if (!student || student.class_id !== classId) return { error: "Student not found in this class." };
+  if (!SEMESTER.test(semester)) return { error: "Unknown semester." };
+  const error = setModel(student, semester, on);
+  if (error) return { error };
+  revalidatePath(`/classes/${classId}/report-comments`);
+  revalidatePath("/settings");
+  return { error: null };
+}
+
+export type ImportState = {
+  done: number;
+  error: string | null;
+  /** Who got a comment and what could not be placed; shown on her screen only. */
+  imported: string[];
+  unmatched: string[];
+  repeated: string[];
+};
+
+/**
+ * Comments she wrote elsewhere, pasted in and matched to students here, on her
+ * computer. Each is saved as the student's comment with {{NAME}} for the name;
+ * with "use as models" ticked they also become examples for future drafts.
+ */
+export async function importCommentsAction(
+  classId: number,
+  semester: string,
+  prev: ImportState,
+  form: FormData
+): Promise<ImportState> {
+  const base = { done: prev.done, imported: [], unmatched: [], repeated: [] };
+  if (!SEMESTER.test(semester)) return { ...base, error: "Unknown semester." };
+  const pasted = String(form.get("pasted") ?? "");
+  if (!pasted.trim()) return { ...base, error: "Paste your comments first." };
+  if (pasted.length > 200_000) return { ...base, error: "That is too much text at once." };
+  const asModels = form.get("models") === "on";
+
+  const students = listStudents(classId);
+  const { matches, unmatched, repeated } = matchComments(
+    pasted,
+    students.map((s) => ({ id: s.id, name: s.name }))
+  );
+  const byId = new Map(students.map((s) => [s.id, s]));
+  const forbidden = getForbiddenNames();
+  for (const m of matches) {
+    const student = byId.get(m.studentId)!;
+    const stored = anonymiser(student)(m.comment).replace(/\{\{NAME\}\}(\s+\{\{NAME\}\})+/g, "{{NAME}}");
+    // The draft it replaces, kept beside hers so the next drafts can learn from the difference.
+    const before = getSemesterReport(student.id, semester)?.comment.trim() ?? "";
+    saveSemesterReport(student.id, semester, { comment: stored });
+    if (asModels) {
+      addCommentModel({
+        text: scrubOutput(stored, forbidden).text,
+        ...(before && before !== stored ? { before: scrubOutput(before, forbidden).text } : {}),
+        studentId: student.id,
+        semester,
+        className: getClass(classId)?.name ?? "",
+      });
+    }
+  }
+  revalidatePath(`/classes/${classId}/report-comments`);
+  revalidatePath("/settings");
+  const shown = (id: number) => shownStudent(byId.get(id)!).name;
+  return {
+    done: prev.done + 1,
+    error: matches.length === 0 ? "No comment could be matched to a student in this class." : null,
+    imported: matches.map((m) => shown(m.studentId)),
+    unmatched: unmatched.map((u) => (u.length > 90 ? `${u.slice(0, 90)}…` : u)),
+    repeated: repeated.map(shown),
+  };
 }

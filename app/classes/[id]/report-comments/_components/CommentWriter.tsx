@@ -13,7 +13,7 @@ import {
   mypGrade,
   SELF_DIRECTION_SCALE,
 } from "@/lib/report-comments/rules";
-import { draftCommentAction, saveReportAction, setEnteredAction, type ReportFormState } from "../actions";
+import { draftCommentAction, saveReportAction, setEnteredAction, setModelAction, type ReportFormState } from "../actions";
 
 type Initial = {
   levels: Record<string, number>;
@@ -22,6 +22,8 @@ type Initial = {
   note: string;
   comment: string;
   enteredAt: string | null;
+  /** Marked as a model for future drafts. */
+  isModel: boolean;
   /** Nothing saved yet: the levels on screen are the app's suggestions. */
   fromSuggestions: boolean;
 };
@@ -78,12 +80,21 @@ export function CommentWriter({
     START
   );
 
+  const [modelState, modelAction] = useActionState(
+    setModelAction.bind(null, classId, studentId, semester, !initial.isModel),
+    START
+  );
   // A finished save or draft leaves nothing unsaved; a new draft replaces the text.
   // Adjusted while rendering (not in an effect), as React recommends for state that follows other state.
-  const [seen, setSeen] = useState({ save: 0, draft: 0, enter: 0 });
-  if (draftState.done !== seen.draft || saveState.done !== seen.save || enterState.done !== seen.enter) {
+  const [seen, setSeen] = useState({ save: 0, draft: 0, enter: 0, model: 0 });
+  if (
+    draftState.done !== seen.draft ||
+    saveState.done !== seen.save ||
+    enterState.done !== seen.enter ||
+    modelState.done !== seen.model
+  ) {
     if (draftState.done !== seen.draft && draftState.comment != null) setComment(draftState.comment);
-    setSeen({ save: saveState.done, draft: draftState.done, enter: enterState.done });
+    setSeen({ save: saveState.done, draft: draftState.done, enter: enterState.done, model: modelState.done });
     setDirty(false);
   }
 
@@ -396,6 +407,17 @@ export function CommentWriter({
             {entered ? "Entered in Toddle ✓ (undo)" : "Save and mark as entered in Toddle"}
           </SubmitButton>
           <Saved state={enterState} dirty={dirty} />
+        </form>
+        <form action={modelAction} className="flex items-center gap-3">
+          {hidden}
+          <SubmitButton
+            pendingLabel="Saving…"
+            disabled={!comment.trim()}
+            className={quiet}
+          >
+            {initial.isModel ? "Model for future drafts ✓ (remove)" : "Save and use as a model for future drafts"}
+          </SubmitButton>
+          {modelState.error ? <span className="text-sm text-red-700">{modelState.error}</span> : <Saved state={modelState} dirty={dirty} />}
         </form>
         {dirty && <span className="text-sm text-amber-700">Unsaved changes</span>}
         <span className="ml-auto flex gap-2">

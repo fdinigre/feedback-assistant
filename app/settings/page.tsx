@@ -20,6 +20,9 @@ import {
 } from "@/lib/db/queries";
 import { StyleExamplesSection } from "./_components/StyleExamplesSection";
 import { MarkingInstructionsSection } from "./_components/MarkingInstructionsSection";
+import { ReportCommentSection } from "./_components/ReportCommentSection";
+import { getCommentStyle, listCommentModels } from "@/lib/report-comments/style";
+import { DEFAULT_STYLE, FIXED_RULES, MODELS_IN_PROMPT } from "@/lib/report-comments/prompt";
 import { IaChecklistSection } from "./_components/IaChecklistSection";
 import { IaCriterionNotesSection } from "./_components/IaCriterionNotesSection";
 import { IaItemMeaningsSection } from "./_components/IaItemMeaningsSection";
@@ -86,6 +89,22 @@ export default async function SettingsPage() {
       <StyleExamplesSection commentExamples={commentExamples} reportExamples={reportExamples} />
 
       <MarkingInstructionsSection rows={markingInstructions} assessmentTitles={assessmentTitles} />
+
+      {(() => {
+        const style = getCommentStyle();
+        return (
+          <ReportCommentSection
+            rules={style.rules}
+            example={style.example}
+            fixedRules={FIXED_RULES}
+            defaultRules={DEFAULT_STYLE.rules}
+            defaultExample={DEFAULT_STYLE.example}
+            models={listCommentModels().map((m) => ({ id: m.id, text: m.text, before: m.before, className: m.className, semester: m.semester }))}
+            modelsInPrompt={MODELS_IN_PROMPT}
+            lessons={style.lessons ?? ""}
+          />
+        );
+      })()}
 
       <HideNamesSection hidden={namesHidden()} />
 

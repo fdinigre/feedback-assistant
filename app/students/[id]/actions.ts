@@ -155,3 +155,18 @@ export async function decideSelfDirectionAction(studentId: number, level: string
   revalidateStudent(studentId, student.class_id ? [student.class_id] : []);
   return { error: null };
 }
+
+/**
+ * The teacher's own level for a student on a learning target (1-4), or 0 to go
+ * back to the level worked out from marked work.
+ */
+export async function setTargetLevelAction(studentId: number, code: string, level: number): Promise<ProfileActionResult> {
+  const { setTargetOverride } = await import("@/lib/students/target-levels");
+  const { LIBRARY_BY_CODE } = await import("@/lib/learning-targets/library");
+  if (!getStudent(studentId)) return { error: "Student not found." };
+  if (!LIBRARY_BY_CODE.has(code)) return { error: "Unknown target." };
+  if (![0, 1, 2, 3, 4].includes(level)) return { error: "Pick a level." };
+  setTargetOverride(studentId, code, level === 0 ? null : (level as 1 | 2 | 3 | 4));
+  revalidatePath(`/students/${studentId}`);
+  return { error: null };
+}

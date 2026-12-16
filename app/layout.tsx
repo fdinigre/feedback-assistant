@@ -63,7 +63,8 @@ export default async function RootLayout({
   const jar = await cookies();
   const collapsed = jar.get("nav")?.value === "collapsed";
 
-  // The new look on trial (Settings → Try the new look): a header and a row of
+  // The new look, the standard one unless this browser chose the usual look in
+  // Settings: a header and a row of
   // tabs in place of the sidebar. Its colours are in globals.css under
   // html[data-look="new"]; everything below this block is the usual look, untouched.
   if (isNewLook(jar.get(LOOK_COOKIE)?.value)) {

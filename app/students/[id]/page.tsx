@@ -34,6 +34,8 @@ import { BackgroundSection, YearGrid, type YearCard } from "./_components/Backgr
 import { AtlPanel } from "./_components/AtlPanel";
 import { NextStepsChecklist } from "./_components/NextStepsChecklist";
 import { EditProfile } from "./_components/EditProfile";
+import { ChecklistPanel, type ChecklistPanelRow } from "./_components/ChecklistPanel";
+import { isAiSlStudent, practiceCodes, studentChecklistLevels } from "@/lib/students/target-levels";
 
 export const dynamic = "force-dynamic";
 
@@ -124,6 +126,32 @@ export default async function StudentProfilePage({
   // a level per criterion: the semesters of Grade 11 as the school reported them,
   // then this year's work, each task opening the paper it came from.
   const isDp = cls?.programme === "DP";
+  const checklistRows: ChecklistPanelRow[] | null = isAiSlStudent(studentId)
+    ? studentChecklistLevels(studentId).rows.map((r) => ({
+        key: r.key,
+        code: r.code,
+        section: r.section,
+        subtopic: r.subtopic,
+        sheet: r.sheet,
+        statement: r.statement,
+        gdc: r.gdc,
+        share: r.computed.share,
+        practice: practiceCodes(r, 3),
+        computed: r.computed.level,
+        override: r.override,
+        level: r.level,
+        evidence:
+          r.computed.max > 0
+            ? `${Math.round(r.computed.earned * 10) / 10}/${r.computed.max} marks · ${r.computed.assessments.join(", ")}`
+            : "",
+        viaWider:
+          r.computed.questions === r.computed.ownQuestions
+            ? null
+            : r.computed.ownQuestions === 0
+              ? "all"
+              : "some",
+      }))
+    : null;
   const dpThisYear: YearCard | null = (() => {
     const assessments = otherGrades.flatMap((g) =>
       g.grade.kind === "dp"
@@ -323,6 +351,19 @@ export default async function StudentProfilePage({
               ))}
             </ul>
           )}
+        </Section>
+      )}
+
+      {checklistRows && (
+        <Section
+          title="AI SL learning targets"
+          lede="A level on each checklist target from the marks on the questions tagged with it. Recent papers count more. Your own level, where you set one, is the one that counts, in the download and in reports."
+        >
+          <ChecklistPanel
+            studentId={studentId}
+            rows={checklistRows}
+            exportHref={`/api/export/checklist/student/${studentId}`}
+          />
         </Section>
       )}
 

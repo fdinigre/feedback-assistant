@@ -520,3 +520,15 @@ CREATE TABLE IF NOT EXISTS paper_annotations (
   content TEXT NOT NULL, -- JSON PaperAnnotation[], or { annotations, summary } for a paper with the end summary
   updated_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
+
+-- The teacher's own level for a student on a learning target, set over the one
+-- worked out from marked work (lib/learning-targets/levels.ts). Keyed by the
+-- library code, which never changes. Only the teacher writes here; students have
+-- no way to rate themselves in the app.
+CREATE TABLE IF NOT EXISTS student_target_levels (
+  student_id INTEGER NOT NULL REFERENCES students(id) ON DELETE CASCADE,
+  target_code TEXT NOT NULL,
+  level INTEGER NOT NULL CHECK (level BETWEEN 1 AND 4),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+  PRIMARY KEY (student_id, target_code)
+);

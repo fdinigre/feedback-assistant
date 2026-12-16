@@ -1394,3 +1394,24 @@ export async function suggestAtlFocusAction(
     return { error: (err as Error).message };
   }
 }
+
+export type RenameState = { error: string | null; saved?: boolean };
+
+/**
+ * A new title for an assessment. Everything else in the app holds the assessment
+ * by its id and reads the title from here, so the new name shows at once on its
+ * pages, the submissions, student pages, slips and report evidence. Text already
+ * written (a report comment, a downloaded slip) keeps the name it was written with.
+ */
+export async function renameAssessmentAction(
+  assessmentId: number,
+  _prev: RenameState,
+  formData: FormData
+): Promise<RenameState> {
+  if (!getAssessment(assessmentId)) return { error: "That assessment no longer exists." };
+  const title = String(formData.get("title") ?? "").replace(/\s+/g, " ").trim().slice(0, 200);
+  if (!title) return { error: "The title can't be empty." };
+  updateAssessment(assessmentId, { title });
+  revalidatePath("/", "layout");
+  return { error: null, saved: true };
+}

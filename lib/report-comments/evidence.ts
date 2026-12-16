@@ -8,6 +8,7 @@ import { computeCommonMistakes } from "@/lib/students/patterns";
 import { computeNextSteps } from "@/lib/students/nextSteps";
 import { computeTargetTrends } from "@/lib/targets/trends";
 import { listGradedSubmissions } from "@/lib/students/shared";
+import { checklistHighlights } from "@/lib/students/target-levels";
 import { previousSemester, semesterOf } from "@/lib/students/semester";
 import { criterionNames, getSubject } from "@/lib/profiles/subjects";
 import { isCommonWord, nameParts, nameRegex } from "@/lib/pipeline/guards";
@@ -15,6 +16,7 @@ import {
   bestFitLevel,
   GRADE_DESCRIPTORS,
   mypGrade,
+  readableTitle,
   type LevelPoint,
   type LevelSuggestion,
 } from "@/lib/report-comments/rules";
@@ -169,7 +171,7 @@ export function commentEvidence(studentId: number, semester: string, chosen: Cho
       if (!report || report.status !== "approved") return [];
       return [
         {
-          title: assessment.title,
+          title: readableTitle(assessment.title),
           strengths: report.sections.strengths.map(anon),
           areas: report.sections.areasForImprovement.map(anon),
         },
@@ -190,11 +192,11 @@ export function commentEvidence(studentId: number, semester: string, chosen: Cho
   const targets = computeTargetTrends({ studentId })
     .rows.filter((r) => r.assessmentTitles.length >= 2 || r.activeNow > 0)
     .slice(0, 3)
-    .map((r) => `${r.statement} (in ${r.assessmentTitles.join(", ")}${r.activeNow > 0 ? "; still on the latest" : "; not on the latest"})`);
+    .map((r) => `${r.statement} (in ${r.assessmentTitles.map(readableTitle).join(", ")}${r.activeNow > 0 ? "; still on the latest" : "; not on the latest"})`);
 
   const mistakes = computeCommonMistakes(studentId, 2).map(
     (m) =>
-      `${m.text} (${m.questions} questions, in ${m.assessmentTitles.join(", ")}${
+      `${m.text} (${m.questions} questions, in ${m.assessmentTitles.map(readableTitle).join(", ")}${
         m.papersSince > 0 ? `; not seen on the last ${m.papersSince} paper${m.papersSince === 1 ? "" : "s"}` : ""
       })`
   );
@@ -215,7 +217,7 @@ export function commentEvidence(studentId: number, semester: string, chosen: Cho
             name: c.name,
             level: chosen.levels[c.letter] ?? null,
             previous: c.previous?.level ?? null,
-            tasks: c.points.map((p) => p.title),
+            tasks: c.points.map((p) => readableTitle(p.title)),
           }))
         : [],
     grade,
@@ -223,10 +225,15 @@ export function commentEvidence(studentId: number, semester: string, chosen: Cho
     selfDirection: chosen.selfDirection,
     atl: picture.selfDirection.notes
       .filter((n) => n.source !== "student")
-      .map((n) => ({ skill: n.skill, level: n.level, note: anon(n.note), where: n.where })),
+      .map((n) => ({ skill: n.skill, level: n.level, note: anon(n.note), where: readableTitle(n.where) })),
     tasks,
     strands,
     targets: targets.map(anon),
+    // AI SL: the checklist targets secured and still to secure, so the comment can name them as skills.
+    ...(() => {
+      const h = checklistHighlights(studentId, 4);
+      return h.secured.length || h.missed.length ? { checklistSecured: h.secured, checklistToSecure: h.missed } : {};
+    })(),
     mistakes,
     stepsDone: (steps?.done ?? []).slice(-4).map((s) => anon(s.text)),
     stepsOpen: (steps?.open ?? []).slice(0, 4).map((s) => anon(s.text)),

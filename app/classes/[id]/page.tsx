@@ -9,6 +9,7 @@ import { getSubjectGuide, guideYear, listSubjectGuides } from "@/lib/guides/stor
 import { classGuideState } from "@/lib/guides/class-ready";
 import { courseLabel } from "@/lib/assessment/course";
 import Link from "next/link";
+import { courseOfClass } from "@/lib/learning-targets/library";
 import { notFound } from "next/navigation";
 import {
   getClass,
@@ -24,6 +25,8 @@ import { computeClassMasteryByUnit } from "@/lib/students/mastery";
 import { computeTargetTrends } from "@/lib/targets/trends";
 import { computeClassGradebook } from "@/lib/students/gradebook";
 import { ClassMasteryGroups } from "./components/ClassMasteryGroups";
+import { ClassChecklistMastery } from "./components/ClassChecklistMastery";
+import { classChecklistLevels, classFocus } from "@/lib/students/class-target-levels";
 import { GradebookTable } from "./components/GradebookTable";
 import { Breadcrumb } from "@/app/_components/Breadcrumb";
 import { AddStudentForm } from "./components/AddStudentForm";
@@ -82,6 +85,7 @@ export default async function ClassRosterPage({
         }
       : null;
   const classUnitMastery = computeClassMasteryByUnit(classId);
+  const aiSlChecklist = courseOfClass(cls) === "ai-sl" ? classChecklistLevels(classId) : null;
   const guideState = classGuideState(cls);
   const subjectGuide = (() => {
     const subject = getSubject(cls.subject);
@@ -284,11 +288,41 @@ export default async function ClassRosterPage({
       <section className="look-panel space-y-3">
         <h2 className="text-lg font-medium">Class learning-target mastery</h2>
         <p className="text-sm text-slate-600">
-          {classIsMaths ? "Prior knowledge first, then each" : "Each"} unit&rsquo;s own learning targets. Open a
-          group to see its targets, weakest first.
+          {aiSlChecklist
+            ? "Prior knowledge first, then the AI SL checklist: every student's level on each target (your own level where you set one on their page). Open a topic, then a subtopic, then a target to see who is still to secure it."
+            : `${classIsMaths ? "Prior knowledge first, then each" : "Each"} unit’s own learning targets. Open a group to see its targets, weakest first.`}
         </p>
-        <ClassMasteryGroups classId={classId} prior={classPrior} units={classUnitMastery} />
+        {aiSlChecklist ? (
+          <>
+            {/* AI SL: prior knowledge as before, then the checklist in place of the broad unit targets. */}
+            {classPrior && <ClassMasteryGroups classId={classId} prior={classPrior} units={[]} priorOnly />}
+            <ClassChecklistMastery
+              rows={aiSlChecklist.rows}
+              focus={classFocus(aiSlChecklist.rows)}
+              students={aiSlChecklist.students}
+            />
+          </>
+        ) : (
+          <ClassMasteryGroups classId={classId} prior={classPrior} units={classUnitMastery} />
+        )}
       </section>
+
+      {courseOfClass(cls) === "ai-sl" && (
+        <section className="look-panel space-y-3">
+          <h2 className="text-lg font-medium">AI SL learning targets checklist</h2>
+          <p className="text-sm text-slate-600">
+            A copy of your checklist for every student, each filled in with their level on every target (from
+            the marks, or your own level where you set one on their page), the date, and past-paper questions to
+            practise for the weakest targets.
+          </p>
+          <a
+            href={`/api/export/checklist/class/${classId}`}
+            className="inline-block rounded-md border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium text-slate-800 hover:bg-slate-50"
+          >
+            Download all checklists (.zip)
+          </a>
+        </section>
+      )}
 
 
       <details id="reports" className="scroll-mt-4 rounded-lg border border-slate-200 bg-white p-5">

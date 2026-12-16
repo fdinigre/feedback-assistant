@@ -9,8 +9,10 @@ import { firstNameOf } from "@/lib/render/names";
 import { Breadcrumb } from "@/app/_components/Breadcrumb";
 import { CommentWriter } from "./_components/CommentWriter";
 import { ClassTable, type ClassRow } from "./_components/ClassTable";
+import { ImportComments } from "./_components/ImportComments";
 import { AddToProfiles } from "./_components/AddToProfiles";
 import { countInProfiles } from "@/lib/report-comments/to-profile";
+import { isCommentModel } from "@/lib/report-comments/style";
 
 export const dynamic = "force-dynamic";
 
@@ -81,6 +83,7 @@ export default async function ReportCommentsPage({
         note: report?.note ?? "",
         comment: (report?.comment ?? "").split("{{NAME}}").join(shownName),
         entered: !!report?.enteredAt,
+        isModel: isCommentModel(s.id, semester),
         fromSuggestions: !report,
       };
     });
@@ -127,6 +130,7 @@ export default async function ReportCommentsPage({
           note,
           comment: (report?.comment ?? "").split("{{NAME}}").join(shownName),
           enteredAt: report?.enteredAt ?? null,
+          isModel: isCommentModel(selected.id, semester),
           fromSuggestions: !report,
         }}
         preview={preview}
@@ -152,7 +156,10 @@ export default async function ReportCommentsPage({
             <p className="mt-1 max-w-[70ch] text-sm text-slate-600">
               For each student: the semester&rsquo;s criteria levels, the Self-Direction rating and a comment to paste
               into Toddle. The AI sees no names: the student is a placeholder, and the given name goes in on this
-              computer once the draft comes back.
+              computer once the draft comes back.{" "}
+              <Link href="/settings#report-comments" className="underline underline-offset-2">
+                Change how comments are written
+              </Link>
             </p>
           </div>
           <div className="flex items-center gap-2 text-sm">
@@ -179,6 +186,9 @@ export default async function ReportCommentsPage({
           </div>
         </div>
       </div>
+
+      {/* In both views: comments she wrote elsewhere, matched to students on this computer. */}
+      {students.length > 0 && <ImportComments classId={classId} semester={semester} />}
 
       {students.length === 0 ? (
         <p className="text-slate-600">This class has no students yet.</p>

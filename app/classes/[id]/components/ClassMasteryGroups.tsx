@@ -27,8 +27,11 @@ export function ClassMasteryGroups({
   classId,
   prior,
   units,
+  priorOnly = false,
 }: {
   classId: number;
+  /** Prior knowledge alone: the units are shown another way (the AI SL checklist). */
+  priorOnly?: boolean;
   /** Mathematics only: the earlier-years maths targets. Left out for other subjects. */
   prior?: TargetTrends | null;
   units: ClassUnitMastery[];
@@ -115,7 +118,7 @@ export function ClassMasteryGroups({
           </div>
         </details>
       ))}
-      {units.length === 0 && <MasteryList rows={[]} />}
+      {units.length === 0 && !priorOnly && <MasteryList rows={[]} />}
     </div>
   );
 }

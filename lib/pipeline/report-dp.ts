@@ -30,6 +30,7 @@ import type {
 import { renderResolvedTranscript } from "@/lib/pipeline/grade";
 import { getForbiddenNames, scrubOutput } from "@/lib/pipeline/guards";
 import { focusTargetsPromptBlock } from "@/lib/targets/prompt";
+import { checklistPromptBlock } from "@/lib/students/target-levels";
 import { atlCommentRule, atlFocusJsonShape, parseAtlFocus, parseAtlSelfManagement } from "@/lib/atl/report-focus";
 import { getAtlTaskFocus } from "@/lib/atl/task-focus";
 import type { AtlTaskFocus } from "@/lib/atl/rubric";
@@ -378,7 +379,10 @@ export async function generateDpReport(submissionId: number): Promise<DpReportRe
     structure,
     instructionsText: assessment.report_instructions,
     instructionsMode: assessment.report_instructions_mode,
-    focusBlock: focusTargetsPromptBlock(student.id, student.pseudonym) + openStepsPromptBlock(openSteps),
+    focusBlock:
+      focusTargetsPromptBlock(student.id, student.pseudonym) +
+      openStepsPromptBlock(openSteps) +
+      checklistPromptBlock(student.id),
     atlFocus: atlTaskFocus,
     hasOpenSteps: openSteps.length > 0,
   });

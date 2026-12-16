@@ -6,6 +6,7 @@ import { getAssessment, getClass, listQuestions, listSubmissions } from "@/lib/d
 import { setAssessmentUnit } from "@/lib/assessment/actions";
 import { listClassUnits, unitOfAssessment } from "@/lib/assessment/unit";
 import { DeleteAssessmentButton } from "./_components/DeleteAssessmentButton";
+import { RenameAssessment } from "./_components/RenameAssessment";
 import { isFmTest } from "@/lib/assessment/course";
 import { computeCompleteness, displayStatus } from "@/lib/assessment/completeness";
 import { Breadcrumb } from "@/app/_components/Breadcrumb";
@@ -45,7 +46,7 @@ export default async function AssessmentDetailPage({
       />
       <div className="flex items-center justify-between">
         <div>
-          <h1 className="text-2xl font-semibold tracking-tight">{assessment.title}</h1>
+          <RenameAssessment assessmentId={assessment.id} title={assessment.title} />
           <p className="mt-1 text-sm text-slate-600">
             {isDp ? (
               <>

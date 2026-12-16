@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useState } from "react";
 import { commentLength, COMMENT_MAX, COMMENT_MIN, mypGrade, SELF_DIRECTION_SCALE } from "@/lib/report-comments/rules";
-import { saveClassRowsAction } from "../actions";
+import { saveClassRowsAction, setModelFromSavedAction } from "../actions";
 
 export type ClassRow = {
   studentId: number;
@@ -19,6 +19,8 @@ export type ClassRow = {
   /** With the name in as the screen shows it. */
   comment: string;
   entered: boolean;
+  /** Marked as a model for future drafts. */
+  isModel: boolean;
   /** Nothing saved yet: the levels on screen are suggestions. */
   fromSuggestions: boolean;
 };
@@ -131,6 +133,22 @@ export function ClassTable({
   const statuses = Object.values(status);
   const finished = statuses.filter((s) => s.state === "done" || s.state === "error").length;
   const failed = statuses.filter((s) => s.state === "error").length;
+
+  const [modelBusy, setModelBusy] = useState<number | null>(null);
+  const [modelError, setModelError] = useState<Record<number, string>>({});
+  async function toggleModel(r: ClassRow) {
+    setModelBusy(r.studentId);
+    try {
+      const res = await setModelFromSavedAction(classId, r.studentId, semester, !r.isModel);
+      if (res.error) setModelError((e) => ({ ...e, [r.studentId]: res.error! }));
+      else {
+        setModelError((e) => ({ ...e, [r.studentId]: "" }));
+        setRows((rs) => rs.map((x) => (x.studentId === r.studentId ? { ...x, isModel: !x.isModel } : x)));
+      }
+    } finally {
+      setModelBusy(null);
+    }
+  }
 
   async function copy(r: ClassRow) {
     try {
@@ -292,6 +310,7 @@ export function ClassTable({
                     {s?.state === "waiting" && <p className="text-slate-500">Waiting…</p>}
                     {s?.state === "writing" && <p className="text-slate-700">Writing…</p>}
                     {s?.state === "error" && <p className="text-red-700">Not written: {s.message}</p>}
+                    {modelError[r.studentId] && <p className="text-xs text-red-700">{modelError[r.studentId]}</p>}
                     {r.comment.trim() && s?.state !== "writing" && (
                       <>
                         <p className="line-clamp-3 text-slate-700">{r.comment}</p>
@@ -309,6 +328,15 @@ export function ClassTable({
                           <Link href={studentHref[r.studentId]} className="text-xs underline underline-offset-2">
                             Review
                           </Link>
+                          <button
+                            type="button"
+                            onClick={() => toggleModel(r)}
+                            disabled={modelBusy === r.studentId}
+                            title="Future drafts are written to read like the comments you mark as models"
+                            className={`text-xs underline underline-offset-2 disabled:opacity-60 ${r.isModel ? "font-semibold text-emerald-700" : ""}`}
+                          >
+                            {modelBusy === r.studentId ? "Saving…" : r.isModel ? "Model ✓" : "Use as model"}
+                          </button>
                         </div>
                       </>
                     )}

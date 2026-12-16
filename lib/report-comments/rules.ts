@@ -157,6 +157,20 @@ export function checkComment(text: string, givenName: string): CommentCheck[] {
     { ok: /\byou(r|rs|rself)?\b/i.test(t), label: "Speaks to the student as “you”" },
     { ok: !COMPARISON.test(t), label: "No comparison with other students" },
     { ok: !t.includes("!"), label: "Formal: no exclamation marks" },
+    { ok: !/\bCrit\b/i.test(t), label: "Names in full (\u201cCriterion D\u201d, not \u201cCrit D\u201d)" },
     { ok: !/\{\{\s*(FIRST)?NAME\s*\}\}/.test(t), label: "No placeholder left in the text" },
   ];
+}
+
+/**
+ * A task title as a comment should say it: the class code in front dropped and
+ * "Crit" written out. "G9E Crit D air quality" -> "Criterion D air quality task";
+ * "9E Unit 1 Test" -> "Unit 1 Test". Applied before the titles go to the AI.
+ */
+export function readableTitle(title: string): string {
+  let t = title.trim().replace(/^G?\d{1,2}\s?[A-Z]{1,4}\s+(?=\S)/, "");
+  t = t.replace(/\b(Crit\.?|Criteria)\s*([A-D])\b/gi, "Criterion $2");
+  t = t.replace(/\bU(\d{1,2})\b/g, "Unit $1");
+  if (/^(Unit \d+ )?Criterion [A-D]\b/.test(t) && !/\b(task|test|quiz|project|assessment|investigation|exam)\b/i.test(t)) t += " task";
+  return t || title.trim();
 }
